@@ -222,8 +222,13 @@ class PlanarArm:
         pts = self.forward_kinematics(Q)                   # (B, N+1, 2)
         r = self.tcp(Q)[:, None, :] - pts[:, :-1, :]       # (B, N, 2)
         J = np.stack([-r[..., 1], r[..., 0], np.ones(r.shape[:2])], axis=1)   # (B, 3, N)
-        det = np.linalg.det(J @ np.swapaxes(J, 1, 2))
-        w = np.sqrt(np.maximum(det, 0.0)) / np.prod(self.lengths[:-1])
+        if J.shape[2] == 3:
+            # Square J: |det J| equals sqrt(det(J J^T)) but avoids the square root,
+            # which turns a ~1e-16 rounding error near a singularity into ~1e-8.
+            vol = np.abs(np.linalg.det(J))
+        else:
+            vol = np.sqrt(np.maximum(np.linalg.det(J @ np.swapaxes(J, 1, 2)), 0.0))
+        w = vol / np.prod(self.lengths[:-1])
         return float(w[0]) if q.ndim == 1 else w
 
     def posture_label(self, q):
