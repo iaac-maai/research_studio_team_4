@@ -27,7 +27,7 @@ def main(argv=None):
                         help="how the arm reacts to the person (see human_aware.py)")
     parser.add_argument("--distance", type=float, default=None,
                         help="separation (m) for stop / replan (default: config.HUMAN_MARGIN)")
-    parser.add_argument("--margin-mode", choices=["fixed", "speed"], default=None,
+    parser.add_argument("--margin-mode", choices=["fixed", "speed", "directional"], default=None,
                         help="separation fixed, or growing with the person's speed (default: config)")
     parser.add_argument("--seed", type=int, default=3, help="planner seed (repeatable plan)")
     parser.add_argument("--human-seed", type=int, default=None, help="seed of the random walk")

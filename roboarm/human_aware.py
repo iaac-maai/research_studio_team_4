@@ -17,9 +17,14 @@ follows it, a "policy" decides every frame whether the arm may keep moving:
           and try again at the next check.
 
 The separation (HUMAN_MARGIN, STOP_DISTANCE, RESUME_DISTANCE) is a base value.
-With HUMAN_MARGIN_MODE = "speed" it grows with the person's current speed:
-base + speed x HUMAN_REACTION_TIME (see safety_margin), so a walking person is
-kept further away than a person standing still.
+HUMAN_MARGIN_MODE decides how it depends on the person's CURRENT velocity
+(see safety_margin and forward_extension):
+  fixed        base, all around
+  speed        base + speed x HUMAN_REACTION_TIME, all around
+  directional  base all around, plus the body swept speed x HUMAN_REACTION_TIME
+               ahead, in the direction the person walks (nothing extra behind).
+               Assumes the person does not turn back within that time.
+
 
 Important simplifications (see README):
   * The planner sees a SNAPSHOT of the person: no prediction of where the person
@@ -39,29 +44,75 @@ from collision import CollisionChecker
 from planner import PlanningProblem, make_planner, shortcut_path
 
 POLICIES = ("none", "stop", "replan")
-MARGIN_MODES = ("fixed", "speed")
+MARGIN_MODES = ("fixed", "speed", "directional")
 
 
 def safety_margin(human, t, base, mode=None, reaction_time=None, max_margin=None):
     """Separation (m) to keep from `human` at time t.
 
-    fixed : base
-    speed : base + |person speed| x reaction_time, capped at max_margin
-            (the distance the person can walk before the robot reacts; a
-            simplified form of ISO/TS 15066 speed and separation monitoring,
-            without the robot's own stopping distance)
+    fixed       : base
+    speed       : base + |person speed| x reaction_time, capped at max_margin
+                  (the distance the person can walk before the robot reacts; a
+                  simplified form of ISO/TS 15066 speed and separation monitoring,
+                  without the robot's own stopping distance)
+    directional : base (the part ahead of the person is forward_extension)
 
     Unset arguments are read from config.py when called, so scripts can change them.
     The cap never makes the margin smaller than `base`.
     """
     mode = cfg.HUMAN_MARGIN_MODE if mode is None else mode
-    if mode == "fixed":
+    if mode in ("fixed", "directional"):
         return float(base)
     if mode == "speed":
         reaction_time = cfg.HUMAN_REACTION_TIME if reaction_time is None else reaction_time
         max_margin = cfg.HUMAN_MARGIN_MAX if max_margin is None else max_margin
         return float(min(base + human.speed(t) * reaction_time, max(base, max_margin)))
     raise ValueError(f"unknown margin mode {mode!r}; use one of {MARGIN_MODES}")
+
+
+def forward_extension(human, t, base, mode=None, reaction_time=None, max_margin=None):
+    """Signed distance (m) along the floor by which the person's body is swept
+    AHEAD of them: velocity x reaction_time in "directional" mode (so a person
+    walking left gets a negative value), 0 in the other modes. Uses only the
+    current velocity, never the person's future trajectory. Its length is capped
+    so that base + extension <= max_margin."""
+    mode = cfg.HUMAN_MARGIN_MODE if mode is None else mode
+    if mode not in MARGIN_MODES:
+        raise ValueError(f"unknown margin mode {mode!r}; use one of {MARGIN_MODES}")
+    if mode != "directional":
+        return 0.0
+    reaction_time = cfg.HUMAN_REACTION_TIME if reaction_time is None else reaction_time
+    max_margin = cfg.HUMAN_MARGIN_MAX if max_margin is None else max_margin
+    vx = float(human.velocity(t)[0])
+    length = min(abs(vx) * reaction_time, max(0.0, max_margin - base))
+    return float(np.sign(vx) * length)
+
+
+class _SafetyShape:
+    """The area to keep the robot out of, for one person at one instant: the body
+    inflated by safety_margin and swept by forward_extension. Has the `name` and
+    `polygon(t)` that Environment.collision_polygons expects of a person."""
+
+    def __init__(self, human, t, base):
+        self.name = human.name
+        self._poly = human.inflated(safety_margin(human, t, base)).polygon_swept(
+            t, forward_extension(human, t, base))
+
+    def polygon(self, t=None):
+        return self._poly
+
+
+def safety_polygon(human, t, base):
+    """Convex polygon of the area kept free around `human` at time t (also drawn in the app)."""
+    return _SafetyShape(human, t, base).polygon()
+
+
+def safety_gap(human, t, base, seg_a, seg_b, radii):
+    """How much farther than required the robot capsules are from the person:
+    (distance to the body, swept ahead in directional mode) - safety_margin.
+    Negative = closer than allowed."""
+    dx = forward_extension(human, t, base)
+    return human.clearance_swept(seg_a, seg_b, radii, t, dx) - safety_margin(human, t, base)
 
 
 class _PersonScene:
@@ -75,21 +126,21 @@ class _PersonScene:
 
 
 def person_checker(robot, humans, t, margin, held, gripper_closed):
-    """CollisionChecker that only looks at the people at time t, each inflated by
-    safety_margin(person, t, margin). The static obstacles are not needed: the
-    plan already avoids them."""
-    inflated = [h.inflated(safety_margin(h, t, margin)) for h in humans]
-    return CollisionChecker(robot, _PersonScene(inflated, t), held, gripper_closed=gripper_closed, margin=0.0)
+    """CollisionChecker that only looks at the people at time t, each as its
+    safety shape (inflated by safety_margin, swept by forward_extension). The
+    static obstacles are not needed: the plan already avoids them."""
+    shapes = [_SafetyShape(h, t, margin) for h in humans]
+    return CollisionChecker(robot, _PersonScene(shapes, t), held, gripper_closed=gripper_closed, margin=0.0)
 
 
 def replan_move(robot, env, q, goal, held, rng, margin=cfg.HUMAN_MARGIN,
                 max_iterations=cfg.REPLAN_MAX_ITERATIONS, shortcut_iterations=cfg.SHORTCUT_ITERATIONS,
                 backend=None):
     """RRT-Connect from q to goal in `env` (static obstacles + people at env.time,
-    each person inflated by safety_margin(person, env.time, margin)).
+    each person replaced by its safety shape, see _SafetyShape).
     Returns (path or None, message)."""
     scene = env.without_humans()
-    scene.humans = [h.inflated(safety_margin(h, env.time, margin)) for h in env.humans]
+    scene.humans = [_SafetyShape(h, env.time, margin) for h in env.humans]
     scene.time = env.time
     closed = held is not None
     free = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.PLANNING_MARGIN)
@@ -153,11 +204,10 @@ class HumanGuard:
         # Gap to each person, compared with that person's own (possibly speed-dependent) distance
         t = sim.env.time
         sa, sb, radii = sim.robot.collision_parts(sim.q[None], sim.finger, sim.held)
-        gaps = [(h, h.clearance_to_capsules(sa[0], sb[0], radii, t)) for h in sim.env.humans]
         if self.holding:
-            hold = any(gap <= safety_margin(h, t, cfg.RESUME_DISTANCE) for h, gap in gaps)
+            hold = any(safety_gap(h, t, cfg.RESUME_DISTANCE, sa[0], sb[0], radii) <= 0 for h in sim.env.humans)
         else:
-            hold = any(gap < safety_margin(h, t, cfg.STOP_DISTANCE) for h, gap in gaps)
+            hold = any(safety_gap(h, t, cfg.STOP_DISTANCE, sa[0], sb[0], radii) < 0 for h in sim.env.humans)
         self._set_hold(hold, "person nearby: waiting")
 
     # ------------------------------------------------------------ replanning

@@ -87,6 +87,24 @@ def point_in_convex_polygon(p, poly):
     return bool(np.all(cross2(b - a, np.asarray(p, float) - a) > 0))
 
 
+def convex_hull(points):
+    """Smallest convex polygon containing all `points` (N, 2), counter-clockwise,
+    without repeated or collinear vertices (Andrew's monotone chain)."""
+    pts = np.unique(np.asarray(points, float), axis=0)       # sorted by x, then y
+    if len(pts) < 3:
+        return pts
+
+    def half(seq):
+        out = []
+        for p in seq:
+            while len(out) >= 2 and cross2(out[-1] - out[-2], p - out[-2]) <= 0:
+                out.pop()
+            out.append(p)
+        return out[:-1]
+
+    return np.array(half(pts) + half(pts[::-1]))
+
+
 def rect_points(x0, y0, x1, y1):
     """Counter-clockwise rectangle corners."""
     x0, x1 = min(x0, x1), max(x0, x1)

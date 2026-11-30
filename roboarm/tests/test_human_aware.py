@@ -6,7 +6,8 @@ import config as cfg
 from collision import CollisionChecker
 from environment import Environment
 from human import Human, Trajectory
-from human_aware import HumanGuard, person_checker, replan_move, safety_margin
+from human_aware import (HumanGuard, forward_extension, person_checker, replan_move, safety_gap,
+                         safety_margin, safety_polygon)
 from robot import PlanarArm
 from simulation import Simulation
 
@@ -190,3 +191,94 @@ def test_stop_policy_uses_speed_margin(monkeypatch, mode, expect_hold):
     sim.start_pause()
     sim.update(1 / 30)
     assert sim.guard.holding == expect_hold
+
+
+# --------------------------------------------------------------------------- #
+# Directional separation (HUMAN_MARGIN_MODE = "directional")
+# --------------------------------------------------------------------------- #
+DIR = dict(mode="directional", reaction_time=0.5, max_margin=1.0)
+
+
+def test_directional_extension_points_where_the_person_walks():
+    assert forward_extension(walking(0.0, 1.0), 0.0, 0.2, **DIR) == pytest.approx(0.5)
+    assert forward_extension(walking(0.0, -1.0), 0.0, 0.2, **DIR) == pytest.approx(-0.5)
+    assert forward_extension(standing(0.0), 0.0, 0.2, **DIR) == 0.0
+    assert forward_extension(walking(0.0, 1.0), 0.0, 0.2, mode="speed") == 0.0     # only in directional mode
+    assert forward_extension(walking(0.0, 3.0), 0.0, 0.2, **DIR) == pytest.approx(0.8)   # cap: 0.2 + 0.8 = 1.0
+    assert safety_margin(walking(0.0, 1.0), 0.0, 0.2, mode="directional") == 0.2       # all-around part
+
+
+def test_directional_shape_grows_ahead_only(monkeypatch):
+    monkeypatch.setattr(cfg, "HUMAN_REACTION_TIME", 0.5)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MAX", 1.0)
+    person = walking(1.0, 1.0)                                    # walks right, at x = 1.0 at t = 0
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "fixed")
+    fixed = safety_polygon(person, 0.0, 0.2)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "directional")
+    swept = safety_polygon(person, 0.0, 0.2)
+    assert swept[:, 0].min() == pytest.approx(fixed[:, 0].min())          # nothing extra behind
+    assert swept[:, 0].max() == pytest.approx(fixed[:, 0].max() + 0.5)    # 0.5 m ahead
+    assert swept[:, 1].min() == pytest.approx(fixed[:, 1].min())          # same height
+    assert swept[:, 1].max() == pytest.approx(fixed[:, 1].max())
+
+
+def test_directional_standing_person_same_as_fixed(monkeypatch):
+    robot, q, person, gap = under_home_gripper(speed=0.0)
+    sa, sb, radii = robot.collision_parts(q[None], robot.finger_open)
+    for mode in ("fixed", "directional"):
+        monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", mode)
+        assert safety_gap(person, 0.0, 0.2, sa[0], sb[0], radii) == pytest.approx(gap - 0.2)
+        np.testing.assert_allclose(safety_polygon(person, 0.0, 0.2), person.inflated(0.2).polygon(0.0))
+
+
+def test_clearance_swept_matches_a_sampled_sweep():
+    """The exact swept distance equals the smallest distance over many shifted bodies."""
+    robot = PlanarArm()
+    q = np.radians(cfg.HOME_CONFIG_DEG)
+    sa, sb, radii = robot.collision_parts(q[None], robot.finger_open)
+    person = standing(0.2, height=1.9)
+    for dx in (0.6, -0.6, 1.2):
+        exact = person.clearance_swept(sa[0], sb[0], radii, 0.0, dx)
+        sampled = min(standing(0.2 + s, height=1.9).clearance_to_capsules(sa[0], sb[0], radii, 0.0)
+                      for s in np.linspace(0.0, dx, 601))
+        assert exact == pytest.approx(sampled, abs=1e-3)
+
+
+def beside_home_gripper(x_tcp, speed):
+    """A person 0.9 m to the RIGHT of the gripper at home, tall enough (2.6 m: a
+    geometric test case, not a realistic person) to be level with the fingers.
+    Nothing else of the robot is further right, so speed < 0 = walking towards
+    the arm, speed > 0 = walking away. Gap about 0.37 m."""
+    return walking(x_tcp + 0.9, speed, height=2.6)
+
+
+@pytest.mark.parametrize("speed, expect_hold", [(-1.0, True), (1.0, False)])
+def test_stop_policy_directional_depends_on_direction(monkeypatch, speed, expect_hold):
+    """Same person, same gap: walking TOWARDS the arm stops it, walking AWAY does not."""
+    sim = ready_sim()
+    person = beside_home_gripper(sim.robot.tcp(sim.q)[0], speed)
+    sim.env.humans = [person]
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "directional")
+    monkeypatch.setattr(cfg, "HUMAN_REACTION_TIME", 0.5)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MAX", 1.0)
+    assert sim.human_clearance() > 0.2                    # far enough for the fixed rule
+    sim.set_human_policy("stop")
+    sim.start_pause()
+    sim.update(1 / 30)
+    assert sim.guard.holding == expect_hold
+
+
+def test_person_checker_directional_depends_on_direction(monkeypatch):
+    robot = PlanarArm()
+    q = np.radians(cfg.HOME_CONFIG_DEG)
+    x_tcp = robot.tcp(q)[0]
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "directional")
+    monkeypatch.setattr(cfg, "HUMAN_REACTION_TIME", 0.5)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MAX", 1.0)
+    towards = beside_home_gripper(x_tcp, -1.0)
+    away = beside_home_gripper(x_tcp, 1.0)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "fixed")
+    assert person_checker(robot, [towards], 0.0, 0.2, None, False).is_valid(q)   # fixed: far enough
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "directional")
+    assert not person_checker(robot, [towards], 0.0, 0.2, None, False).is_valid(q)
+    assert person_checker(robot, [away], 0.0, 0.2, None, False).is_valid(q)

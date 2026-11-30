@@ -108,6 +108,10 @@ REPLAN_MAX_ITERATIONS = 4000   # RRT-Connect samples per replanning query (kept 
 #            HUMAN_MARGIN_MAX: the distance the person can walk before the robot
 #            reacts (simplified ISO/TS 15066 speed and separation monitoring;
 #            the robot's own stopping distance is not included)
+#   "directional"  base all around, plus the body swept speed x HUMAN_REACTION_TIME
+#            AHEAD of the person (in the direction they walk; nothing extra
+#            behind). Uses the current velocity only; assumes the person does
+#            not turn back within HUMAN_REACTION_TIME. Same cap.
 # Applied the same way to HUMAN_MARGIN ("replan") and STOP/RESUME_DISTANCE ("stop").
 HUMAN_MARGIN_MODE = "fixed"
 HUMAN_REACTION_TIME = 0.5      # s: the robot looks at the person every REPLAN_PERIOD = 0.5 s

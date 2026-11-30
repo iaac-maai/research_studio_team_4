@@ -189,6 +189,35 @@ class Human:
         d = segment_segment_distance(np.asarray(seg_a, float), np.asarray(seg_b, float), a, b)
         return float(np.min(d - np.asarray(radii, float) - self.radius))
 
+    # ------------------------------------------------- swept body (directional margin)
+    def polygon_swept(self, t, dx):
+        """Convex CCW polygon covering the body at time t AND the same body moved
+        `dx` metres along the floor: the area the body sweeps if it keeps walking
+        in a straight line. dx = 0 gives exactly polygon(t)."""
+        body = self.polygon(t)
+        if abs(dx) < 1e-12:
+            return body
+        from geometry import convex_hull
+        return convex_hull(np.vstack([body, body + np.array([dx, 0.0])]))
+
+    def clearance_swept(self, seg_a, seg_b, radii, t, dx):
+        """Like clearance_to_capsules, but to the body swept `dx` metres along the
+        floor (exact: the swept capsule is a rectangle around the swept centre
+        line, grown by the body radius). dx = 0 gives clearance_to_capsules."""
+        if abs(dx) < 1e-12:
+            return self.clearance_to_capsules(seg_a, seg_b, radii, t)
+        from geometry import segment_segment_distance
+        a, b = self.axis(t)
+        shift = np.array([dx, 0.0])
+        corners = [a, a + shift, b + shift, b]                      # rectangle swept by the centre line
+        sa, sb = np.asarray(seg_a, float), np.asarray(seg_b, float)
+        d = np.min([segment_segment_distance(sa, sb, c0, c1)
+                    for c0, c1 in zip(corners, corners[1:] + corners[:1])], axis=0)
+        x0, x1 = sorted((a[0], a[0] + dx))
+        inside = (sa[:, 0] > x0) & (sa[:, 0] < x1) & (sa[:, 1] > a[1]) & (sa[:, 1] < b[1])
+        d = np.where(inside, 0.0, d)                                # a part fully inside the rectangle
+        return float(np.min(d - np.asarray(radii, float) - self.radius))
+
     def occupied_interval(self, t0, t1, samples=50):
         """(x_min, x_max) of the body over the time window [t0, t1] (sampled).
 
