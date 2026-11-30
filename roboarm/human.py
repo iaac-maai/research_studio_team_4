@@ -131,6 +131,16 @@ class Human:
     radius: float = cfg.HUMAN_RADIUS
     floor_y: float = 0.0
     arc_points: int = 6                 # polygon vertices per rounded end
+    # Behaviour towards the robot (see Simulation._advance_time):
+    #   yields = False  "oblivious": follows the trajectory whatever the robot does
+    #   yields = True   "polite": does not step closer than HUMAN_YIELD_DISTANCE
+    #                   to the robot; waits on the spot and then carries on
+    yields: bool = False
+    # Seconds the person has waited so far. The body is where the trajectory
+    # puts it at time (t - delay): waiting pauses the trajectory, it does not
+    # change its shape. `waiting` is True during a frame spent waiting.
+    delay: float = 0.0
+    waiting: bool = False
     _template: np.ndarray = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -150,29 +160,35 @@ class Human:
         """The same person with a body `margin` metres larger all around
         (used to keep a safety distance)."""
         return Human(self.name, self.trajectory, self.height + 2 * margin, self.radius + margin,
-                     self.floor_y - margin, self.arc_points)
+                     self.floor_y - margin, self.arc_points, self.yields, self.delay, self.waiting)
+
+    def _x(self, t):
+        """Position(s) along the floor at time(s) t, with the waiting delay applied."""
+        return self.trajectory.x(np.asarray(t, float) - self.delay)
 
     # ------------------------------------------------------------ state
     def position(self, t):
         """(x, y) of the body centre at time t."""
-        return np.array([float(self.trajectory.x(t)), self.floor_y + self.height / 2])
+        return np.array([float(self._x(t)), self.floor_y + self.height / 2])
 
     def velocity(self, t):
         """(vx, vy) in m/s at time t (vy is always 0: the person walks on the floor)."""
-        return np.array([float(self.trajectory.vx(t)), 0.0])
+        if self.waiting:
+            return np.zeros(2)
+        return np.array([float(self.trajectory.vx(t - self.delay)), 0.0])
 
     def speed(self, t):
-        return abs(float(self.trajectory.vx(t)))
+        return abs(float(self.velocity(t)[0]))
 
     def axis(self, t):
         """Centre segment of the body capsule at time t: (bottom point, top point)."""
-        x = float(self.trajectory.x(t))
+        x = float(self._x(t))
         return (np.array([x, self.floor_y + self.radius]),
                 np.array([x, self.floor_y + self.height - self.radius]))
 
     def polygon(self, t):
         """Convex CCW polygon of the body at time t (used by the collision checker)."""
-        return self._template + np.array([float(self.trajectory.x(t)), 0.0])
+        return self._template + np.array([float(self._x(t)), 0.0])
 
     def distance_to_points(self, points, t):
         """Distance (m) from point(s) to the body surface at time t (negative inside)."""
@@ -224,13 +240,17 @@ class Human:
         A planner that knows the person's future motion could treat this whole
         band as blocked: a simple form of "prediction" for later steps.
         """
-        xs = self.trajectory.x(np.linspace(t0, t1, samples))
+        xs = self._x(np.linspace(t0, t1, samples))
         return float(xs.min() - self.radius), float(xs.max() + self.radius)
 
 
-def default_human(pattern=None, seed=None, region=None):
-    """The person used by the simulator: `pattern` is "walk" or "random".
+def default_human(pattern=None, seed=None, region=None, behaviour=None):
+    """The person used by the simulator: `pattern` is "walk" or "random",
+    `behaviour` is "oblivious" or "yields" (see Human.yields).
     Unset arguments are read from config.py when called (so they can be changed at run time)."""
+    behaviour = behaviour or cfg.HUMAN_BEHAVIOUR
+    if behaviour not in ("oblivious", "yields"):
+        raise ValueError(f"unknown human behaviour {behaviour!r} (use 'oblivious' or 'yields')")
     pattern = pattern or cfg.HUMAN_PATTERN
     seed = cfg.HUMAN_SEED if seed is None else seed
     x_min, x_max = region or cfg.HUMAN_REGION
@@ -240,4 +260,4 @@ def default_human(pattern=None, seed=None, region=None):
         traj = random_walk(np.random.default_rng(seed), x_min, x_max)
     else:
         raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
-    return Human("Person", traj)
+    return Human("Person", traj, yields=behaviour == "yields")

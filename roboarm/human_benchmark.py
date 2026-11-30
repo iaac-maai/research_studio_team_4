@@ -11,10 +11,12 @@ not finished within --timeout simulated seconds.
     python human_benchmark.py --runs 20 --distance 0.3
     python human_benchmark.py --margin-mode speed   # separation grows with the person's speed
     python human_benchmark.py --layout ../roboarm_mujoco/environments/easy.csv   # a team layout CSV
+    python human_benchmark.py --person yields       # the person stops before walking into the arm
 
 Columns (per run, saved to a NEW file every time, so earlier results are never
-overwritten: results/human_benchmark[_<layout>]_d<distance>_<margin mode>_<date>_<time>.csv):
+overwritten: results/human_benchmark[_<layout>][_yields]_d<distance>_<margin mode>_<date>_<time>.csv):
   layout             "config" (config.py's default scene) or the CSV file name
+  person             "oblivious" (walks into the arm) or "yields" (waits HUMAN_YIELD_DISTANCE away)
   margin_mode        "fixed", "speed" or "directional" (see human_aware.safety_margin)
   success            task finished before the timeout
   task_time_s        simulated time until the task finished (or the timeout)
@@ -40,9 +42,9 @@ import numpy as np
 
 import config as cfg
 
-FIELDS = ["layout", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
+FIELDS = ["layout", "person", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
           "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
-          "replan_compute_s"]
+          "replan_compute_s", "person_wait_s", "mutual_wait_s"]
 
 
 def load_layout_env(path):
@@ -72,14 +74,15 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None):
     return {"policy": policy, "success": sim.state == "done", "task_time_s": t, "min_gap_m": min_gap,
             "contact_s": sim.human_contact_time, "moving_contact_s": sim.human_moving_contact_time,
             "stops": st["stops"], "stopped_s": st["stopped_s"], "replans": st["replans"],
-            "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"]}
+            "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"],
+            "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time}
 
 
 def summarise(rows, policies):
     lines = ["| policy | success | task time (s, successful runs) | min gap (m) | runs with contact while moving "
              "| contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried "
-             "| replan compute (s) |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| replan compute (s) | person waiting (s) | both waiting (s) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for p in policies:
         r = [x for x in rows if x["policy"] == p]
         ok = [x for x in r if x["success"]]
@@ -90,7 +93,7 @@ def summarise(rows, policies):
             f"| {sum(x['moving_contact_s'] > 0 for x in r)}/{len(r)} | {mean('moving_contact_s'):.2f} "
             f"| {mean('contact_s') - mean('moving_contact_s'):.2f} | {mean('stops'):.1f} | {mean('stopped_s'):.1f} "
             f"| {sum(x['replans_ok'] for x in r)} / {sum(x['replans'] for x in r)} "
-            f"| {mean('replan_compute_s'):.2f} |")
+            f"| {mean('replan_compute_s'):.2f} | {mean('person_wait_s'):.1f} | {mean('mutual_wait_s'):.1f} |")
     return "\n".join(lines)
 
 
@@ -107,6 +110,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=90.0, help="simulated seconds before a run fails")
     parser.add_argument("--layout", default="",
                         help="team layout CSV (default: the scene in config.py); the person walks in HUMAN_REGION")
+    parser.add_argument("--person", choices=["oblivious", "yields"], default=cfg.HUMAN_BEHAVIOUR,
+                        help="oblivious: walks into the arm; yields: waits HUMAN_YIELD_DISTANCE away from it")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -114,6 +119,7 @@ def main(argv=None):
     cfg.HUMAN_MARGIN = cfg.STOP_DISTANCE = args.distance
     cfg.RESUME_DISTANCE = args.distance + 0.2
     cfg.HUMAN_MARGIN_MODE = args.margin_mode
+    cfg.HUMAN_BEHAVIOUR = args.person
     from simulation import Simulation
     env = load_layout_env(args.layout) if args.layout else None
     layout_name = Path(args.layout).stem if args.layout else "config"
@@ -132,14 +138,14 @@ def main(argv=None):
             continue
         for p in policies:
             row = run_policy(planner.plan, k, p, args.pattern, args.timeout, env=env)
-            row.update(layout=layout_name, run=k, planner_seed=k, human_seed=k, distance_m=args.distance,
+            row.update(layout=layout_name, person=args.person, run=k, planner_seed=k, human_seed=k, distance_m=args.distance,
                        margin_mode=args.margin_mode)
             rows.append(row)
             print(f"run {k:2d} {p:6s} {'ok ' if row['success'] else 'TIMEOUT'} t={row['task_time_s']:5.1f}s "
                   f"min_gap={row['min_gap_m']:+.2f}m moving_contact={row['moving_contact_s']:.1f}s "
                   f"stops={row['stops']} replans={row['replans_ok']}/{row['replans']}", flush=True)
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
-    tag = f"_{layout_name}" if args.layout else ""
+    tag = (f"_{layout_name}" if args.layout else "") + ("_yields" if args.person == "yields" else "")
     out = args.out or os.path.join("results",
                                    f"human_benchmark{tag}_d{args.distance:.2f}_{args.margin_mode}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -152,7 +158,7 @@ def main(argv=None):
                    "speed": f"speed: + person speed x {cfg.HUMAN_REACTION_TIME} s all around, max {cfg.HUMAN_MARGIN_MAX} m",
                    "directional": f"directional: + body swept person speed x {cfg.HUMAN_REACTION_TIME} s ahead, "
                                   f"max {cfg.HUMAN_MARGIN_MAX} m"}[args.margin_mode]
-    print(f"\nlayout {layout_name}, static planning failed (skipped) for seeds {skipped or 'none'}")
+    print(f"\nlayout {layout_name}, person {args.person}, static planning failed (skipped) for seeds {skipped or 'none'}")
     print(f"separation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), margin {margin_text}, "
           f"pattern {args.pattern}, "
           f"timeout {args.timeout:.0f} s, check period {cfg.REPLAN_PERIOD} s, "
