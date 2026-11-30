@@ -1,0 +1,161 @@
+"""
+human_aware.py - how the robot reacts to the moving person while it executes a plan.
+
+The plan (pick_place.py) is made once, for the static scene. While the arm
+follows it, a "policy" decides every frame whether the arm may keep moving:
+
+  none    follow the plan blindly (the person is ignored; contacts can happen)
+  stop    baseline: STOP when the person is closer than STOP_DISTANCE and wait
+          until the gap is larger than RESUME_DISTANCE (hysteresis, so the arm
+          does not flicker between moving and stopped at the threshold)
+  replan  every REPLAN_PERIOD seconds, check whether the REST of the current
+          motion still keeps HUMAN_MARGIN from the person where the person is
+          NOW. If not, run RRT-Connect again from the current pose to the end of
+          that motion, treating the person (inflated by HUMAN_MARGIN) as an
+          obstacle. If no path exists (e.g. the person stands where the arm has
+          to go, or the move is a straight approach that cannot detour), wait
+          and try again at the next check.
+
+Important simplifications (see README):
+  * The planner sees a SNAPSHOT of the person: no prediction of where the person
+    will be. The margin and the check period have to absorb the person's motion
+    in between (at 1.4 m/s a person covers 0.7 m in 0.5 s).
+  * Simulated time stops while RRT-Connect runs; its real computing time is
+    measured and reported (replan_compute_s) but not charged to the robot.
+  * The person does not react to the robot. A person who walks into a waiting
+    arm still counts as contact.
+"""
+import time
+
+import numpy as np
+
+import config as cfg
+from collision import CollisionChecker
+from planner import PlanningProblem, make_planner, shortcut_path
+
+POLICIES = ("none", "stop", "replan")
+
+
+class _PersonScene:
+    """A 'scene' that contains only the (inflated) people at one instant."""
+
+    def __init__(self, humans, t):
+        self.polys = [(h.name, h.polygon(t)) for h in humans]
+
+    def collision_polygons(self, include_object=True, include_humans=True):
+        return self.polys
+
+
+def person_checker(robot, humans, t, margin, held, gripper_closed):
+    """CollisionChecker that only looks at the people (inflated by `margin`) at time t.
+    The static obstacles are not needed: the plan already avoids them."""
+    inflated = [h.inflated(margin) for h in humans]
+    return CollisionChecker(robot, _PersonScene(inflated, t), held, gripper_closed=gripper_closed, margin=0.0)
+
+
+def replan_move(robot, env, q, goal, held, rng, margin=cfg.HUMAN_MARGIN,
+                max_iterations=cfg.REPLAN_MAX_ITERATIONS, shortcut_iterations=cfg.SHORTCUT_ITERATIONS,
+                backend=None):
+    """RRT-Connect from q to goal in `env` (static obstacles + people at env.time,
+    each person inflated by `margin`). Returns (path or None, message)."""
+    scene = env.without_humans()
+    scene.humans = [h.inflated(margin) for h in env.humans]
+    scene.time = env.time
+    closed = held is not None
+    free = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.PLANNING_MARGIN)
+    tight = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.SAFETY_MARGIN)
+    if not tight.is_valid(q):
+        return None, "the person is too close to the arm"
+    if not tight.is_valid(goal):
+        return None, "the person blocks the end of the motion"
+    checker = free if (free.is_valid(q) and free.is_valid(goal)) else tight
+    problem = PlanningProblem(checker, robot.lower, robot.upper)
+    res = make_planner(backend).plan(np.asarray(q, float), [np.asarray(goal, float)], problem,
+                                     max_iterations, rng)
+    if not res.success:
+        return None, res.message
+    path = res.path
+    if shortcut_iterations > 0:
+        path = shortcut_path(path, checker.edge_valid, shortcut_iterations, rng)
+    return np.array(path), "ok"
+
+
+class HumanGuard:
+    """Per-frame decision 'move or hold' for one policy, plus the statistics
+    needed to compare policies (stops, waiting time, replans, compute time)."""
+
+    def __init__(self, policy=cfg.HUMAN_POLICY, rng=None):
+        if policy not in POLICIES:
+            raise ValueError(f"unknown policy {policy!r}; use one of {POLICIES}")
+        self.policy = policy
+        self.rng = rng if rng is not None else np.random.default_rng(0)
+        self.reset()
+
+    def reset(self):
+        self.holding = False
+        self.reason = ""
+        self._timer = 0.0
+        self._checked_step = None
+        self.stats = {"stops": 0, "stopped_s": 0.0, "replan_checks": 0, "replans": 0,
+                      "replans_ok": 0, "replan_compute_s": 0.0}
+
+    # ------------------------------------------------------------ helpers
+    def _set_hold(self, hold, reason=""):
+        if hold and not self.holding:
+            self.stats["stops"] += 1
+        self.holding, self.reason = hold, reason
+
+    def update(self, sim, dt):
+        """Return True if the arm must hold its pose during this frame."""
+        if self.policy == "none" or not sim.env.humans or sim.state != "running":
+            self.holding = False
+            return False
+        if self.policy == "stop":
+            self._update_stop(sim)
+        else:
+            self._update_replan(sim, dt)
+        if self.holding:
+            self.stats["stopped_s"] += dt
+        return self.holding
+
+    # ------------------------------------------------------------ baseline
+    def _update_stop(self, sim):
+        gap = sim.human_clearance()
+        if self.holding:
+            self._set_hold(gap <= cfg.RESUME_DISTANCE, "person nearby: waiting")
+        else:
+            self._set_hold(gap < cfg.STOP_DISTANCE, "person nearby: waiting")
+
+    # ------------------------------------------------------------ replanning
+    def _update_replan(self, sim, dt):
+        from pick_place import Move
+        step = sim.plan.steps[sim.step_index] if sim.step_index < len(sim.plan.steps) else None
+        if not isinstance(step, Move):
+            self._set_hold(False)
+            return
+        self._timer += dt
+        new_step = self._checked_step != sim.step_index
+        if not new_step and self._timer < cfg.REPLAN_PERIOD:
+            return
+        self._timer = 0.0
+        self._checked_step = sim.step_index
+        self.stats["replan_checks"] += 1
+        closed = sim.held is not None
+        rest = np.vstack([sim.q[None], sim.remaining_move_path()])
+        checker = person_checker(sim.robot, sim.env.humans, sim.env.time, cfg.HUMAN_MARGIN, sim.held, closed)
+        if checker.path_valid(rest):
+            self._set_hold(False)
+            return
+        if step.kind not in ("transit", "carry"):
+            self._set_hold(True, "person near the straight approach: waiting")
+            return
+        self.stats["replans"] += 1
+        t0 = time.perf_counter()
+        path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        self.stats["replan_compute_s"] += time.perf_counter() - t0
+        if path is None:
+            self._set_hold(True, f"no safe path ({message}): waiting")
+            return
+        self.stats["replans_ok"] += 1
+        sim.replace_current_move(path)
+        self._set_hold(False)

@@ -46,6 +46,7 @@ def build_widgets(sim, renderer):
         ("Default layout", sim.restore_default_layout, None, idle, "D"),
         ("Help", toggle("help"), lambda: show["help"], None, "H"),
         ("Person", sim.toggle_human, lambda: bool(sim.env.humans), None, "W"),
+        (lambda: f"React: {sim.guard.policy}", sim.set_human_policy, lambda: sim.guard.policy != "none", None, "M"),
     ]
     buttons = []
     y = 60
@@ -83,6 +84,8 @@ def main(argv=None):
     parser.add_argument("--show", default="", help="comma list of views to enable: tree,cspace,collision,help")
     parser.add_argument("--human", choices=["walk", "random"], default=None,
                         help="add a moving person: regular back-and-forth walk or irregular random walk")
+    parser.add_argument("--policy", choices=["none", "stop", "replan"], default=cfg.HUMAN_POLICY,
+                        help="how the arm reacts to the person: ignore, stop when near, or replan")
     parser.add_argument("--time", type=float, default=0.0, help="(with --screenshot) simulated seconds to run")
     parser.add_argument("--screenshot", default="", help="render off-screen, save a PNG and exit")
     args = parser.parse_args(argv)
@@ -108,6 +111,7 @@ def main(argv=None):
     widgets = build_widgets(sim, renderer)
     if args.human:
         sim.toggle_human(args.human)
+    sim.set_human_policy(args.policy)
     if args.plan:
         sim.request_plan()
 
@@ -203,6 +207,8 @@ def handle_key(event, sim, renderer, pygame):
         sim.toggle_ik_compare()
     elif k == pygame.K_w:
         sim.toggle_human()
+    elif k == pygame.K_m:
+        sim.set_human_policy()
     elif k == pygame.K_v:
         renderer.next_cspace_pair(sim)
     elif k == pygame.K_s:

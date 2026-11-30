@@ -36,7 +36,8 @@ In the window, press **Plan path** (P), then **Start** (Space). After the box re
 | Mouse drag | Drag any blue obstacle. The plan becomes invalid; press Plan to replan, even mid-task while the arm holds the box. |
 | `1`–`9`, `↑` `↓` | Select a joint. `←` `→` rotate it (hold Shift for faster). The arm turns red where it collides. |
 | Sliders | Animation speed, length of each link, maximum planning iterations. |
-| **Person** `W` | Adds or removes a moving person who walks near station B (see section 11, *A moving person*). The planner ignores the person for now, so the arm can hit them: the person turns red and the read-out counts the contact time. |
+| **Person** `W` | Adds or removes a moving person who walks between the robot and station B (see section 11, *A moving person*). The person turns red on contact; the read-out counts the contact time, and how much of it happened while the arm was moving. |
+| **React** `M` | How the arm reacts to the person: `none` (ignore), `stop` (wait while the person is close) or `replan` (check the path every 0.5 s and replan around the person). The dashed outline shows the separation the arm tries to keep. |
 | `+` `-`, `H` | Animation speed, help overlay. |
 
 Useful command-line options:
@@ -46,8 +47,9 @@ python main.py --seed 3                    # repeatable random choices
 python main.py --planner ompl              # use the OMPL library instead (pip install ompl)
 python main.py --plan --run --time 12 --show cspace,collision --screenshot shot.png   # render a PNG without a window
 python benchmark.py --runs 20              # statistics over many plans, no graphics
-python main.py --human random              # start with a moving person (or: --human walk)
-python human_demo.py                       # record the person + arm as results/human_demo.gif (needs Pillow)
+python main.py --human random --policy replan   # start with a moving person and choose the reaction
+python human_demo.py --policy replan       # record the person + arm as results/human_demo.gif (needs Pillow)
+python human_benchmark.py --runs 10        # compare none / stop / replan on the same plans and person motions
 ```
 
 Every adjustable number (sizes, joint limits, obstacle layout, planner settings, colours) is in [config.py](config.py).
@@ -63,6 +65,8 @@ Every adjustable number (sizes, joint limits, obstacle layout, planner settings,
 | [robot.py](robot.py) | The arm itself. **Forward kinematics** (joint angles → positions), joint limits, gripper geometry, **inverse kinematics** (position → joint angles), straight-line tool motions. Works for any number of joints. |
 | [environment.py](environment.py) | The workspace: floor, ceiling, walls, tables A and B, the pedestal, the movable obstacles and the box. Handles dragging and random regeneration. |
 | [human.py](human.py) | A **moving person**: body shape (capsule) and simulated walking trajectories over time (regular or irregular, seeded). |
+| [human_aware.py](human_aware.py) | How the arm **reacts** to the person while executing a plan: ignore, stop when close, or replan around them. |
+| [human_benchmark.py](human_benchmark.py) | Compares those reactions over many seeds (success, time, minimum distance, contacts, stops, replans). |
 | [human_demo.py](human_demo.py) | Records the moving person and the arm as an animated GIF (or PNG frames) without a window. |
 | [geometry.py](geometry.py) | Basic 2D maths: distance between segments, point-in-polygon test, rectangles. Vectorised with NumPy so thousands of checks run at once. |
 | [collision.py](collision.py) | `CollisionChecker`. Is a pose collision-free? Is a whole motion between two poses collision-free? How far is the robot from the nearest obstacle? |
@@ -197,7 +201,7 @@ Baseline on the default layout (`python benchmark.py --runs 20`, MacBook, built-
 - **No physics.** It is purely kinematic: no mass, gravity, inertia, motor torque, friction or contact forces. The arm moves at a constant joint-space speed and could never fall or sag.
 - **No timing or dynamics limits.** A real controller respects velocity, acceleration and jerk limits and turns the path into a smooth *trajectory over time* (time-parameterisation). Here the path is followed at constant speed, with corners.
 - **Perfect grasp.** The box attaches rigidly the moment the fingers close; it cannot slip or be pushed. Real grasping is a research field of its own.
-- **Perfect knowledge.** The robot knows every obstacle exactly. There are no sensors, cameras, noise or calibration errors, and no moving obstacles. (A simulated moving person can be added, see section 11, but the planner does not react to it yet.)
+- **Perfect knowledge.** The robot knows every obstacle exactly. There are no sensors, cameras, noise or calibration errors, and no moving obstacles. (A simulated moving person can be added, see section 11; the robot then sees the person's exact position, with no sensor noise.)
 - **2D only.** Real arms have 6–7 joints in 3D, so the C-space has 6–7 dimensions. The ideas are identical; the numbers are larger and the visualisation is impossible.
 - **Simplified geometry.** Capsules and convex polygons instead of meshes. Motions are checked at 3 cm resolution, not continuously.
 - **No safety system.** Real robots near people have speed and separation monitoring, force limits and emergency stops.
@@ -224,14 +228,53 @@ MoveIt 2 adds what this project leaves out: 3D meshes, a real robot description 
 
 ### A moving person (human-aware motion planning)
 
-Every obstacle above is static, so RRT-Connect plans once and the arm follows the path. A worker on site moves, and not always predictably: a path that was safe a second ago may not be now. [human.py](human.py) adds that person as a **moving obstacle**. This is the first step; the planner does **not** react to the person yet.
+Every obstacle above is static, so RRT-Connect plans once and the arm follows the path. A worker on site moves, and not always predictably: a path that was safe a second ago may not be now. [human.py](human.py) adds that person as a **moving obstacle**. The plan is still made for the static scene; [human_aware.py](human_aware.py) decides how the arm reacts to the person while it follows that plan (see *Reacting to the person* below).
 
 - **Body:** in this side view, a vertical capsule standing on the floor (1.80 m tall, 0.50 m wide, `HUMAN_*` in config.py). For the collision checker it is a convex polygon whose corners lie on the capsule, so `collision.py` is unchanged. The person is assumed to be in the arm's plane; overlapping the drawing of a table or pillar just means "standing beside it".
 - **Motion:** a `Trajectory` is a list of timed waypoints `(t, x)`, walked in straight lines at constant speed and repeated in a loop. Two generators: `back_and_forth` (regular patrol with pauses) and `random_walk` (random targets, random speeds 0.3–1.4 m/s, random stops; repeatable with a seed).
 - **Time:** `Environment.time` (s) and `Environment.humans`. `collision_polygons()` includes each person *as they are at `env.time`*, so a `CollisionChecker` built at time t sees a **snapshot**. `Human.position / velocity / speed / polygon / occupied_interval(t0, t1)` give what later steps need (prediction, speed-dependent margins).
-- **In the app:** the person keeps walking even while the arm is idle or paused. Plans are made on `env.without_humans()`, i.e. the person is ignored, and the bottom read-out shows the time and the accumulated **contact time**. `human_demo.py` records this as a GIF.
+- **In the app:** the person keeps walking even while the arm is idle or paused. The initial plan is made on `env.without_humans()`, and the read-out shows the time and the accumulated **contact time**. `human_demo.py` records this as a GIF.
+- **Where the person walks:** `HUMAN_REGION = (0.75, 2.3)`, between the robot's pedestal and table B. In this side view the arm reaches over that corridor at about 2 m height to place the box on B, so the person is often right under the arm.
 
-Planned next steps, each building on this module: replanning every short interval (and a simple "stop when the person is near" baseline), a safety margin that grows with speed (as in ISO/TS 15066 speed and separation monitoring), and metrics (success, time, minimum distance to the person, number of stops), then the same scenario for an RL policy.
+#### Reacting to the person (`human_aware.py`)
+
+Three policies, chosen with `M` in the app, `--policy` on the command line or `HUMAN_POLICY` in config.py:
+
+| Policy | What the arm does |
+|---|---|
+| `none` | Follows the plan and ignores the person. |
+| `stop` | Baseline. Stops when the gap to the person is below `STOP_DISTANCE`, resumes when it is above `RESUME_DISTANCE` (0.2 m more, so it does not flicker on and off at the threshold). |
+| `replan` | Every `REPLAN_PERIOD` (0.5 s), and at the start of each motion, checks whether the **rest of the current motion** keeps `HUMAN_MARGIN` from the person *where the person is now*. If not, and the motion is a free-space one (transit or carry), RRT-Connect plans again from the current pose to the end of that motion with the person, inflated by `HUMAN_MARGIN`, as an obstacle. If there is no such path (the person stands where the arm has to go, or the motion is a straight vertical approach that cannot detour) the arm waits and tries again at the next check. |
+
+Simplifications to keep in mind: the replanner sees a **snapshot** of the person, with no prediction of where they are going; simulated time stops while RRT-Connect runs (its real computing time is measured and reported, not charged to the robot); and the simulated person does **not** avoid the robot, so they can walk into an arm that is waiting. For that reason contact is split into contact **while the arm moves** (what speed and separation monitoring in ISO/TS 15066 forbids) and contact with a **stopped** arm.
+
+`python human_benchmark.py` runs every policy on the same static plan (planner seed k) and the same person motion (random walk, seed k), k = 1…10, simulation step 1/30 s, animation speed 1×, timeout 90 s. Results with the default separation of 0.2 m, and with 0.3 m (`--distance 0.3`), on the cloud machine used for development:
+
+Separation 0.2 m (default):
+
+| policy | success | task time (s, successful runs) | min gap (m) | runs with contact while moving | contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried | replan compute (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 10/10 | 30.7 ± 1.7 | -0.28 | 10/10 | 2.47 | 0.06 | 0.0 | 0.0 | 0 / 0 | 0.00 |
+| stop | 4/10 | 49.2 ± 7.6 | -0.30 | 0/10 | 0.00 | 14.04 | 4.5 | 46.1 | 0 / 0 | 0.00 |
+| replan | 10/10 | 57.2 ± 9.7 | -0.20 | 2/10 | 0.02 | 1.82 | 8.2 | 25.9 | 24 / 468 | 10.92 |
+
+Separation 0.3 m:
+
+| policy | success | task time (s, successful runs) | min gap (m) | runs with contact while moving | contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried | replan compute (s) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 10/10 | 30.7 ± 1.7 | -0.28 | 10/10 | 2.47 | 0.06 | 0.0 | 0.0 | 0 / 0 | 0.00 |
+| stop | 0/10 | - | -0.31 | 0/10 | 0.00 | 18.66 | 5.2 | 65.0 | 0 / 0 | 0.00 |
+| replan | 7/10 | 64.9 ± 14.9 | -0.21 | 2/10 | 0.01 | 2.88 | 10.2 | 42.9 | 27 / 764 | 15.48 |
+
+Min gap is the mean over runs of each run's smallest distance (negative = overlap, mostly the person walking into a waiting arm). Waiting = time the arm held its pose. Replan compute = real computing time of the replanning queries per run (not included in task time). CSVs: `results/human_benchmark_d0.20.csv`, `results/human_benchmark_d0.30.csv`.
+
+What these first numbers say:
+
+- **Ignoring the person** is fastest, but the arm touched the person while moving in all 10 runs.
+- **Stopping** never touched the person while moving, but often never finished: when the arm waits above table B, the person keeps walking under it, so the gap rarely becomes large enough to resume. With 0.3 m it never resumed in time. This is the problem point 3 of the research context describes: systems that simply stop near people become slow.
+- **Replanning** finished most runs and kept contact while moving close to zero, at the cost of extra time (mostly waiting: in this layout there is rarely a detour around a person standing under the arm, so most "replans" end in "wait"). A few short contacts while moving remain because the person moves between two checks: a margin that grows with the person's speed (the next step) or prediction should remove them.
+
+Planned next steps, each building on this module: a safety margin that grows with speed (as in ISO/TS 15066 speed and separation monitoring), richer metrics and scenarios, then the same scenario for an RL policy.
 
 ### Comparing with reinforcement learning
 

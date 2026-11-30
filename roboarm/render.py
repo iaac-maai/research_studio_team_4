@@ -216,6 +216,12 @@ class Renderer:
             a, b = to_screen(h.axis(t))
             r = h.radius * SCALE
             fill = C["human_contact"] if contact else C["human"]
+            if sim.guard.policy != "none":
+                # the separation the robot tries to keep (dashed outline)
+                m = (cfg.HUMAN_MARGIN if sim.guard.policy == "replan" else cfg.STOP_DISTANCE)
+                ring = to_screen(h.inflated(m).polygon(t))
+                for p0, p1 in zip(ring, np.roll(ring, -1, axis=0)):
+                    dashed_line(layer, C["human_edge"] + (170,), p0, p1, 6, 2)
             outlined_capsule(layer, fill + (170,), C["human_edge"] + (220,), a, b, r)
             head = to_screen(h.axis(t)[1] + np.array([0.0, h.radius * 0.35]))
             aa_circle(layer, C["human_edge"] + (230,), head, r * 0.62)
@@ -555,7 +561,11 @@ class Renderer:
         if sim.held is not None:
             text += "    holding object"
         if sim.env.humans:
-            text += f"    t {sim.env.time:5.1f} s    contact {sim.human_contact_time:.1f} s"
+            line = (f"person: t {sim.env.time:5.1f} s    reaction {sim.guard.policy}"
+                    f"{'  (WAITING)' if sim.guard.holding else ''}    contact {sim.human_contact_time:.1f} s,"
+                    f" of which arm moving {sim.human_moving_contact_time:.1f} s")
+            pt = self.fonts["small"].render(line, True, C["error"] if sim.human_moving_contact_time > 0 else C["text"])
+            surf.blit(pt, (10, cfg.WINDOW_HEIGHT - 60))
         t = self.fonts["small"].render(text, True, color)
         surf.blit(t, (10, cfg.WINDOW_HEIGHT - 22))
         hint = self.fonts["tiny"].render("H: help   1-9 or Up/Down: select joint   Left/Right: jog   drag blue blocks with the mouse",
@@ -641,7 +651,7 @@ class Renderer:
             "T  trajectory   Y  RRT tree   O  ghost arms   C  collision view   K  C-space view",
             "+ / -   animation speed                                 S       toggle path smoothing",
             "I       IK postures: first reached / compare all       L       singularity ring   V  next C-space pair",
-            "W       add / remove a moving person (the planner ignores the person for now)",
+            "W       add / remove a moving person                    M       reaction to the person: none / stop / replan",
             "",
             "Colours: orange = robot, blue = movable obstacles, green box = object, magenta / green = tool path,",
             "blue / orange thin lines = the two RRT-Connect trees (drawn where the tool would be),",

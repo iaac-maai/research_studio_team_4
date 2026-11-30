@@ -146,6 +146,12 @@ class Human:
         lower = np.stack([-r * np.cos(a), bottom - r * np.sin(a)], axis=1)        # feet, left -> right
         self._template = np.concatenate([upper, lower])                          # CCW
 
+    def inflated(self, margin):
+        """The same person with a body `margin` metres larger all around
+        (used to keep a safety distance)."""
+        return Human(self.name, self.trajectory, self.height + 2 * margin, self.radius + margin,
+                     self.floor_y - margin, self.arc_points)
+
     # ------------------------------------------------------------ state
     def position(self, t):
         """(x, y) of the body centre at time t."""
@@ -193,9 +199,12 @@ class Human:
         return float(xs.min() - self.radius), float(xs.max() + self.radius)
 
 
-def default_human(pattern=cfg.HUMAN_PATTERN, seed=cfg.HUMAN_SEED, region=cfg.HUMAN_REGION):
-    """The person used by the simulator: `pattern` is "walk" or "random"."""
-    x_min, x_max = region
+def default_human(pattern=None, seed=None, region=None):
+    """The person used by the simulator: `pattern` is "walk" or "random".
+    Unset arguments are read from config.py when called (so they can be changed at run time)."""
+    pattern = pattern or cfg.HUMAN_PATTERN
+    seed = cfg.HUMAN_SEED if seed is None else seed
+    x_min, x_max = region or cfg.HUMAN_REGION
     if pattern == "walk":
         traj = back_and_forth(x_min, x_max)
     elif pattern == "random":

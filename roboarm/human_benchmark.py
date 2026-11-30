@@ -1,0 +1,129 @@
+"""
+human_benchmark.py - compare how the robot reacts to a moving person.
+
+For every run k the SAME static plan (RRT-Connect, planner seed k) and the SAME
+person motion (random walk, seed k) are executed with each policy of
+human_aware.py ("none", "stop", "replan"), so differences come from the policy
+only. Simulated time step 1/30 s, animation speed 1x, a run fails if the task is
+not finished within --timeout simulated seconds.
+
+    python human_benchmark.py                       # 10 runs, separation 0.3 m
+    python human_benchmark.py --runs 20 --distance 0.2
+
+Columns (per run, saved to results/human_benchmark_d<distance>.csv):
+  success            task finished before the timeout
+  task_time_s        simulated time until the task finished (or the timeout)
+  min_gap_m          smallest robot-person distance (negative = overlap)
+  contact_s          time in contact with the person (any)
+  moving_contact_s   time in contact WHILE THE ARM WAS MOVING (the unsafe case;
+                     contact with a stopped arm happens because the simulated
+                     person does not avoid the robot)
+  stops, stopped_s   how often / how long the arm waited
+  replans, replans_ok, replan_compute_s   RRT-Connect replanning queries
+                     (attempted, successful) and their real computing time
+"""
+import argparse
+import copy
+import csv
+import os
+import time
+
+import numpy as np
+
+import config as cfg
+
+FIELDS = ["policy", "run", "planner_seed", "human_seed", "distance_m", "success", "task_time_s",
+          "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
+          "replan_compute_s"]
+
+
+def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30):
+    from simulation import Simulation
+    sim = Simulation(seed=seed)
+    sim._accept_plan(copy.deepcopy(plan), sim.scene_version, log=False)
+    sim.toggle_human(pattern)
+    sim.set_human_policy(policy)
+    sim.start_pause()
+    t, min_gap = 0.0, float("inf")
+    while sim.state != "done" and t < timeout:
+        sim.update(dt)
+        t += dt
+        min_gap = min(min_gap, sim.human_clearance())
+    st = sim.guard.stats
+    return {"policy": policy, "success": sim.state == "done", "task_time_s": t, "min_gap_m": min_gap,
+            "contact_s": sim.human_contact_time, "moving_contact_s": sim.human_moving_contact_time,
+            "stops": st["stops"], "stopped_s": st["stopped_s"], "replans": st["replans"],
+            "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"]}
+
+
+def summarise(rows, policies):
+    lines = ["| policy | success | task time (s, successful runs) | min gap (m) | runs with contact while moving "
+             "| contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried "
+             "| replan compute (s) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for p in policies:
+        r = [x for x in rows if x["policy"] == p]
+        ok = [x for x in r if x["success"]]
+        mean = lambda key, rr=r: np.mean([x[key] for x in rr]) if rr else float("nan")
+        times = f"{mean('task_time_s', ok):.1f} ± {np.std([x['task_time_s'] for x in ok]):.1f}" if ok else "-"
+        lines.append(
+            f"| {p} | {len(ok)}/{len(r)} | {times} | {mean('min_gap_m'):.2f} "
+            f"| {sum(x['moving_contact_s'] > 0 for x in r)}/{len(r)} | {mean('moving_contact_s'):.2f} "
+            f"| {mean('contact_s') - mean('moving_contact_s'):.2f} | {mean('stops'):.1f} | {mean('stopped_s'):.1f} "
+            f"| {sum(x['replans_ok'] for x in r)} / {sum(x['replans'] for x in r)} "
+            f"| {mean('replan_compute_s'):.2f} |")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Compare reactions to a moving person.")
+    parser.add_argument("--runs", type=int, default=10)
+    parser.add_argument("--first-seed", type=int, default=1)
+    parser.add_argument("--distance", type=float, default=cfg.HUMAN_MARGIN,
+                        help="separation (m) used by both 'stop' (stop distance) and 'replan' (margin)")
+    parser.add_argument("--policies", default="none,stop,replan")
+    parser.add_argument("--pattern", choices=["walk", "random"], default="random")
+    parser.add_argument("--timeout", type=float, default=90.0, help="simulated seconds before a run fails")
+    parser.add_argument("--out", default="")
+    args = parser.parse_args(argv)
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    cfg.HUMAN_MARGIN = cfg.STOP_DISTANCE = args.distance
+    cfg.RESUME_DISTANCE = args.distance + 0.2
+    from simulation import Simulation
+    policies = args.policies.split(",")
+    rows = []
+    t_start = time.perf_counter()
+    for k in range(args.first_seed, args.first_seed + args.runs):
+        cfg.HUMAN_SEED = k
+        planner = Simulation(seed=k)
+        planner.request_plan()                  # the static plan, shared by all policies
+        planner._worker.join()
+        planner.update(0.0)
+        if not planner.plan_valid:
+            print(f"run {k}: static planning failed ({planner.status}), skipped")
+            continue
+        for p in policies:
+            row = run_policy(planner.plan, k, p, args.pattern, args.timeout)
+            row.update(run=k, planner_seed=k, human_seed=k, distance_m=args.distance)
+            rows.append(row)
+            print(f"run {k:2d} {p:6s} {'ok ' if row['success'] else 'TIMEOUT'} t={row['task_time_s']:5.1f}s "
+                  f"min_gap={row['min_gap_m']:+.2f}m moving_contact={row['moving_contact_s']:.1f}s "
+                  f"stops={row['stops']} replans={row['replans_ok']}/{row['replans']}", flush=True)
+    out = args.out or os.path.join("results", f"human_benchmark_d{args.distance:.2f}.csv")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
+    print(f"\nseparation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), pattern {args.pattern}, "
+          f"timeout {args.timeout:.0f} s, check period {cfg.REPLAN_PERIOD} s, "
+          f"wall time {time.perf_counter() - t_start:.0f} s\n")
+    print(summarise(rows, policies))
+    print(f"\nsaved {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

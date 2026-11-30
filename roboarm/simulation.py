@@ -28,6 +28,7 @@ from attempt import naive_attempt
 from collision import CollisionChecker
 from environment import Environment
 from human import default_human
+from human_aware import POLICIES, HumanGuard
 from metrics import append_log, densify
 from pick_place import GripperAction, Move, TaskPlanner
 from robot import HeldObject, PlanarArm, wrap_angle
@@ -76,6 +77,8 @@ class Simulation:
         self.planning_started = 0.0
         self.planning_what = ""
         self.human_contact_time = 0.0   # seconds the arm has been touching the person
+        self.human_moving_contact_time = 0.0   # ... of which the arm was moving (the unsafe case)
+        self.guard = HumanGuard(cfg.HUMAN_POLICY, np.random.default_rng(seed))
         if cfg.HUMAN_ENABLED:
             self.env.humans.append(default_human())
 
@@ -126,14 +129,41 @@ class Simulation:
         self.env.humans[:] = [default_human(pattern or cfg.HUMAN_PATTERN)]
         self.env.time = 0.0
         self.human_contact_time = 0.0
+        self.human_moving_contact_time = 0.0
         self.set_status("A person is walking near station B. The planner does not see the person yet: "
                         "a red arm means contact.", "warn")
+
+    def set_human_policy(self, policy=None):
+        """Choose how the arm reacts to the person (None = next in the list)."""
+        if policy is None:
+            policy = POLICIES[(POLICIES.index(self.guard.policy) + 1) % len(POLICIES)]
+        stats = self.guard.stats
+        self.guard = HumanGuard(policy, self.guard.rng)
+        self.guard.stats = stats
+        text = {"none": "ignore the person", "stop": "stop when the person is near",
+                "replan": "replan around the person"}[policy]
+        self.set_status(f"Reaction to the person: {policy} ({text}).")
+
+    def remaining_move_path(self):
+        """Waypoints of the current move still ahead of the arm (excluding the current pose)."""
+        step = self.plan.steps[self.step_index]
+        if self._cum is None:
+            return step.path[1:]
+        i = int(np.searchsorted(self._cum, self.step_s, side="right") - 1)
+        return step.path[min(i, len(step.path) - 1) + 1:]
+
+    def replace_current_move(self, path):
+        """Swap the rest of the current move for a new path that starts at the current pose."""
+        step = self.plan.steps[self.step_index]
+        step.path = np.asarray(path, float)
+        step.raw_path = None
+        self.step_s = 0.0
+        self._prepare_step()
+        self.visual = build_visual(self.robot, self.plan)
 
     def _advance_time(self, dt):
         """The person keeps walking whatever the robot is doing (even when paused)."""
         self.env.time += dt
-        if self.env.humans and dt > 0 and self.human_clearance() <= 0.0:
-            self.human_contact_time += dt
 
     def human_clearance(self):
         """Smallest distance (m) between the robot (incl. a carried object) and the
@@ -351,16 +381,18 @@ class Simulation:
             return
         self._accept_plan(result, version)
 
-    def _accept_plan(self, plan, version):
+    def _accept_plan(self, plan, version, log=True):
+        self.guard.reset()
         self.plan = plan
         self.metrics = plan.metrics
         self.visual = build_visual(self.robot, plan)
-        try:
-            append_log(plan.metrics, extra={
-                "link_lengths": " ".join(f"{v:.2f}" for v in self.robot.lengths),
-                "max_iterations": self.max_iterations, "message": plan.message})
-        except OSError:
-            pass
+        if log:
+            try:
+                append_log(plan.metrics, extra={
+                    "link_lengths": " ".join(f"{v:.2f}" for v in self.robot.lengths),
+                    "max_iterations": self.max_iterations, "message": plan.message})
+            except OSError:
+                pass
         if version != self.scene_version:
             self.plan_valid = False
             self.state = "failed"
@@ -461,6 +493,16 @@ class Simulation:
                 self.state = "failed"
 
     def update(self, dt):
+        q_before = self.q.copy()
+        self._update(dt)
+        # Contact while the arm moves is what safety standards forbid (ISO/TS 15066
+        # "speed and separation monitoring": the robot must be stopped at contact).
+        if self.env.humans and dt > 0 and self.human_clearance() <= 0.0:
+            self.human_contact_time += dt
+            if not np.array_equal(q_before, self.q):
+                self.human_moving_contact_time += dt
+
+    def _update(self, dt):
         self.poll_worker()
         self._advance_time(dt)
         if self.state == "attempt" and self.attempt is not None:
@@ -468,6 +510,13 @@ class Simulation:
             return
         if self.state != "running":
             return
+        was_holding = self.guard.holding
+        if self.guard.update(self, dt):
+            if not was_holding:
+                self.set_status(f"Person: {self.guard.reason}.", "warn")
+            return
+        if was_holding:
+            self.set_status(self._step_label())
         steps = self.plan.steps
         budget = dt * self.speed
         while budget > 0 and self.step_index < len(steps):
