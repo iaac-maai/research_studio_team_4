@@ -130,8 +130,8 @@ class Simulation:
         self.env.time = 0.0
         self.human_contact_time = 0.0
         self.human_moving_contact_time = 0.0
-        self.set_status("A person is walking near station B. The planner does not see the person yet: "
-                        "a red arm means contact.", "warn")
+        self.set_status(f"A person is walking near station B. Reaction: {self.guard.policy} (M to change); "
+                        "a red person means contact.", "warn")
 
     def set_human_policy(self, policy=None):
         """Choose how the arm reacts to the person (None = next in the list)."""

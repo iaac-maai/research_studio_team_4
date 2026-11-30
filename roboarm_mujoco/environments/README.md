@@ -141,6 +141,5 @@ Only 3 seeds: this shows that each layout **can** be solved and gives a rough or
 
 ## 8. Open points
 
-- `validate.py` finds `roboarm/` through `roboarm_mujoco/paths.py` when it exists (robot-mujoco branch). Until that is merged, it uses a temporary fallback marked `TODO`.
 - Training and held-out layouts for RL are a proposal until confirmed in `rl/PROTOCOL.md`.
 - The home-pose check uses roboarm's capsule model, not MuJoCo's geometry. The two agree on every case tried, but they are different models.

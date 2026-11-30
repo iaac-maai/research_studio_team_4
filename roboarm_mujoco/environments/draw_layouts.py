@@ -30,12 +30,8 @@ matplotlib.use("Agg")  # draw to files only, no window
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib import patches  # noqa: E402
 
-try:
-    from roboarm_mujoco.environments import validate as V
-    from roboarm_mujoco.environments.layout import load_layout
-except ImportError:  # run as a plain script: python draw_layouts.py
-    import validate as V
-    from layout import load_layout
+from roboarm_mujoco.environments import validate as V  # noqa: E402
+from roboarm_mujoco.environments.layout import load_layout  # noqa: E402
 
 rcfg = V.rcfg  # roboarm/config.py, already imported by validate.py
 HERE = Path(__file__).resolve().parent
