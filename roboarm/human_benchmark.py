@@ -7,10 +7,13 @@ human_aware.py ("none", "stop", "replan"), so differences come from the policy
 only. Simulated time step 1/30 s, animation speed 1x, a run fails if the task is
 not finished within --timeout simulated seconds.
 
-    python human_benchmark.py                       # 10 runs, separation 0.3 m
-    python human_benchmark.py --runs 20 --distance 0.2
+    python human_benchmark.py                       # 10 runs, separation config.HUMAN_MARGIN (0.2 m)
+    python human_benchmark.py --runs 20 --distance 0.3
+    python human_benchmark.py --margin-mode speed   # separation grows with the person's speed
 
-Columns (per run, saved to results/human_benchmark_d<distance>.csv):
+Columns (per run, saved to a NEW file every time, so earlier results are never
+overwritten: results/human_benchmark_d<distance>_<margin mode>_<date>_<time>.csv):
+  margin_mode        "fixed" or "speed" (see human_aware.safety_margin)
   success            task finished before the timeout
   task_time_s        simulated time until the task finished (or the timeout)
   min_gap_m          smallest robot-person distance (negative = overlap)
@@ -25,6 +28,7 @@ Columns (per run, saved to results/human_benchmark_d<distance>.csv):
 import argparse
 import copy
 import csv
+import datetime
 import os
 import time
 
@@ -32,7 +36,7 @@ import numpy as np
 
 import config as cfg
 
-FIELDS = ["policy", "run", "planner_seed", "human_seed", "distance_m", "success", "task_time_s",
+FIELDS = ["policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
           "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
           "replan_compute_s"]
 
@@ -81,6 +85,8 @@ def main(argv=None):
     parser.add_argument("--first-seed", type=int, default=1)
     parser.add_argument("--distance", type=float, default=cfg.HUMAN_MARGIN,
                         help="separation (m) used by both 'stop' (stop distance) and 'replan' (margin)")
+    parser.add_argument("--margin-mode", choices=["fixed", "speed"], default=cfg.HUMAN_MARGIN_MODE,
+                        help="fixed separation, or separation + person speed x HUMAN_REACTION_TIME")
     parser.add_argument("--policies", default="none,stop,replan")
     parser.add_argument("--pattern", choices=["walk", "random"], default="random")
     parser.add_argument("--timeout", type=float, default=90.0, help="simulated seconds before a run fails")
@@ -90,6 +96,7 @@ def main(argv=None):
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     cfg.HUMAN_MARGIN = cfg.STOP_DISTANCE = args.distance
     cfg.RESUME_DISTANCE = args.distance + 0.2
+    cfg.HUMAN_MARGIN_MODE = args.margin_mode
     from simulation import Simulation
     policies = args.policies.split(",")
     rows = []
@@ -105,19 +112,24 @@ def main(argv=None):
             continue
         for p in policies:
             row = run_policy(planner.plan, k, p, args.pattern, args.timeout)
-            row.update(run=k, planner_seed=k, human_seed=k, distance_m=args.distance)
+            row.update(run=k, planner_seed=k, human_seed=k, distance_m=args.distance,
+                       margin_mode=args.margin_mode)
             rows.append(row)
             print(f"run {k:2d} {p:6s} {'ok ' if row['success'] else 'TIMEOUT'} t={row['task_time_s']:5.1f}s "
                   f"min_gap={row['min_gap_m']:+.2f}m moving_contact={row['moving_contact_s']:.1f}s "
                   f"stops={row['stops']} replans={row['replans_ok']}/{row['replans']}", flush=True)
-    out = args.out or os.path.join("results", f"human_benchmark_d{args.distance:.2f}.csv")
+    stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    out = args.out or os.path.join("results", f"human_benchmark_d{args.distance:.2f}_{args.margin_mode}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         for r in rows:
             w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
-    print(f"\nseparation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), pattern {args.pattern}, "
+    margin_text = ("fixed" if args.margin_mode == "fixed" else
+                   f"speed: + person speed x {cfg.HUMAN_REACTION_TIME} s, max {cfg.HUMAN_MARGIN_MAX} m")
+    print(f"\nseparation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), margin {margin_text}, "
+          f"pattern {args.pattern}, "
           f"timeout {args.timeout:.0f} s, check period {cfg.REPLAN_PERIOD} s, "
           f"wall time {time.perf_counter() - t_start:.0f} s\n")
     print(summarise(rows, policies))
