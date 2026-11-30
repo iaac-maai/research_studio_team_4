@@ -115,8 +115,10 @@ class Renderer:
         if sim.custom_goal is not None:
             self._draw_ghost_arm(world, sim, sim.custom_goal, C["custom_goal"], 200, width=5)
         report = sim.current_report()
+        self._draw_humans(world, sim)
         self._draw_object(world, sim)
         self._draw_robot(world, sim, report)
+        self._draw_human_labels(world, sim)
         if self.show["singularity"]:
             self._draw_singularity(world, sim)
         if self.show["collision"]:
@@ -200,6 +202,51 @@ class Renderer:
                 corners = to_screen(sim.robot.box_corners(c, 0.0, env.object_half_size()))
                 for a, b in zip(corners, np.roll(corners, -1, axis=0)):
                     dashed_line(surf, color, a, b, 6, 2)
+
+    # ------------------------------------------------------------ person
+    def _draw_humans(self, surf, sim):
+        """The moving person: a translucent capsule with a head (red on contact)."""
+        if not sim.env.humans:
+            return
+        t = sim.env.time
+        gap = sim.human_clearance()
+        contact = gap <= 0.0
+        for h in sim.env.humans:
+            layer = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+            a, b = to_screen(h.axis(t))
+            r = h.radius * SCALE
+            fill = C["human_contact"] if contact else C["human"]
+            outlined_capsule(layer, fill + (170,), C["human_edge"] + (220,), a, b, r)
+            head = to_screen(h.axis(t)[1] + np.array([0.0, h.radius * 0.35]))
+            aa_circle(layer, C["human_edge"] + (230,), head, r * 0.62)
+            aa_circle(layer, (250, 228, 200, 255), head, r * 0.55)
+            surf.blit(layer, (0, 0))
+
+    def _draw_human_labels(self, surf, sim):
+        """Velocity arrow and label, drawn above the robot so they stay readable."""
+        if not sim.env.humans:
+            return
+        t = sim.env.time
+        gap = sim.human_clearance()
+        contact = gap <= 0.0
+        for h in sim.env.humans:
+            # velocity arrow (1 m/s = 0.6 m on screen)
+            v = h.velocity(t)
+            top = to_screen(h.axis(t)[1] + np.array([0.0, h.radius + 0.25]))
+            if abs(v[0]) > 1e-3:
+                tip = top + np.array([v[0] * 0.6 * SCALE, 0.0])
+                pygame.draw.line(surf, C["human_edge"], top, tip, 3)
+                d = np.sign(v[0])
+                pygame.draw.polygon(surf, C["human_edge"], [tip + (d * 8, 0), tip + (-d * 2, -6), tip + (-d * 2, 6)])
+            text = f"{h.name}  {abs(v[0]):.1f} m/s"
+            text += "   CONTACT!" if contact else f"   gap {gap:.2f} m"
+            label = self.fonts["small"].render(text, True, C["error"] if contact else C["human_edge"])
+            box = label.get_rect(midbottom=(top[0], top[1] - 8))
+            box.clamp_ip(surf.get_rect())
+            bg = pygame.Surface(box.inflate(8, 4).size, pygame.SRCALPHA)
+            bg.fill((255, 255, 255, 200))
+            surf.blit(bg, box.inflate(8, 4))
+            surf.blit(label, box)
 
     # ------------------------------------------------------------ plan layer
     def _plan_layer_key(self, sim):
@@ -507,6 +554,8 @@ class Renderer:
             text += f"    singularity {sim.robot.singularity_measure(sim.q):.2f}"
         if sim.held is not None:
             text += "    holding object"
+        if sim.env.humans:
+            text += f"    t {sim.env.time:5.1f} s    contact {sim.human_contact_time:.1f} s"
         t = self.fonts["small"].render(text, True, color)
         surf.blit(t, (10, cfg.WINDOW_HEIGHT - 22))
         hint = self.fonts["tiny"].render("H: help   1-9 or Up/Down: select joint   Left/Right: jog   drag blue blocks with the mouse",
@@ -592,9 +641,11 @@ class Renderer:
             "T  trajectory   Y  RRT tree   O  ghost arms   C  collision view   K  C-space view",
             "+ / -   animation speed                                 S       toggle path smoothing",
             "I       IK postures: first reached / compare all       L       singularity ring   V  next C-space pair",
+            "W       add / remove a moving person (the planner ignores the person for now)",
             "",
             "Colours: orange = robot, blue = movable obstacles, green box = object, magenta / green = tool path,",
-            "blue / orange thin lines = the two RRT-Connect trees (drawn where the tool would be).",
+            "blue / orange thin lines = the two RRT-Connect trees (drawn where the tool would be),",
+            "yellow figure = moving person (red when the robot touches it; arrow = walking velocity).",
         ]
         w, h = 880, 30 + 22 * len(lines)
         box = pygame.Rect((VIEW_W - w) // 2, 120, w, h)

@@ -45,6 +45,7 @@ def build_widgets(sim, renderer):
         ("Plan to goal", sim.request_joint_plan, None, idle, "J"),
         ("Default layout", sim.restore_default_layout, None, idle, "D"),
         ("Help", toggle("help"), lambda: show["help"], None, "H"),
+        ("Person", sim.toggle_human, lambda: bool(sim.env.humans), None, "W"),
     ]
     buttons = []
     y = 60
@@ -80,6 +81,8 @@ def main(argv=None):
     parser.add_argument("--plan", action="store_true", help="plan immediately at start-up")
     parser.add_argument("--run", action="store_true", help="start the animation as soon as a plan is ready")
     parser.add_argument("--show", default="", help="comma list of views to enable: tree,cspace,collision,help")
+    parser.add_argument("--human", choices=["walk", "random"], default=None,
+                        help="add a moving person: regular back-and-forth walk or irregular random walk")
     parser.add_argument("--time", type=float, default=0.0, help="(with --screenshot) simulated seconds to run")
     parser.add_argument("--screenshot", default="", help="render off-screen, save a PNG and exit")
     args = parser.parse_args(argv)
@@ -103,6 +106,8 @@ def main(argv=None):
     for name in filter(None, args.show.split(",")):
         renderer.show[name.strip()] = True
     widgets = build_widgets(sim, renderer)
+    if args.human:
+        sim.toggle_human(args.human)
     if args.plan:
         sim.request_plan()
 
@@ -196,6 +201,8 @@ def handle_key(event, sim, renderer, pygame):
         sim.request_joint_plan()
     elif k == pygame.K_i and not sim.busy:
         sim.toggle_ik_compare()
+    elif k == pygame.K_w:
+        sim.toggle_human()
     elif k == pygame.K_v:
         renderer.next_cspace_pair(sim)
     elif k == pygame.K_s:

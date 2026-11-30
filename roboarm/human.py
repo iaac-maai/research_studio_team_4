@@ -1,0 +1,205 @@
+"""
+human.py - a person who walks through the robot's workspace (a MOVING obstacle).
+
+Why this exists
+---------------
+Every other obstacle in this simulator is static: RRT-Connect plans once and the
+arm follows that path. A worker on a construction site moves, and not always in
+a predictable way, so a path that was collision-free a second ago may not be
+now. This module only MODELS the person (shape + motion over time). It does not
+make the planner react to the person; replanning, speed-dependent safety margins
+and metrics are separate, later steps that build on the functions here.
+
+Model
+-----
+* Body: in this side view the person is a vertical "capsule" (a rounded
+  rectangle) standing on the floor: `height` tall and 2 * `radius` wide. For the
+  collision checker it is approximated by a CONVEX polygon, the same kind of
+  shape as every other obstacle, so collision.py needs no changes.
+* Motion: a `Trajectory` is a list of timed waypoints (t, x). Between two
+  waypoints the person walks in a straight line at constant speed; two equal
+  consecutive x values mean the person stands still (a pause). After the last
+  waypoint the trajectory repeats from the start (it is generated as a closed
+  loop), so the person can be simulated for any length of time.
+* The person walks only along x (the floor). The person is assumed to be IN the
+  arm's plane, so the body can overlap the drawing of a table or pillar: in a
+  real site the person would be beside it. Only person-robot contact matters.
+
+Everything is deterministic for a given random generator, so experiments
+(and the later comparison of planners) can be repeated with a seed.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+import config as cfg
+
+
+@dataclass
+class Trajectory:
+    """Piecewise-linear x(t), repeated with period `times[-1]`."""
+    times: np.ndarray      # (N,) strictly increasing, times[0] == 0 (s)
+    xs: np.ndarray         # (N,) positions along the floor (m); xs[-1] == xs[0] for a smooth loop
+
+    def __post_init__(self):
+        self.times = np.asarray(self.times, float)
+        self.xs = np.asarray(self.xs, float)
+        if self.times.ndim != 1 or self.times.shape != self.xs.shape or len(self.times) < 2:
+            raise ValueError("times and xs must be 1D arrays of the same length (>= 2)")
+        if self.times[0] != 0.0 or np.any(np.diff(self.times) <= 0):
+            raise ValueError("times must start at 0 and be strictly increasing")
+
+    @property
+    def period(self):
+        return float(self.times[-1])
+
+    def _local(self, t):
+        return np.mod(np.asarray(t, float), self.period)
+
+    def x(self, t):
+        """Position(s) along the floor at time(s) t."""
+        return np.interp(self._local(t), self.times, self.xs)
+
+    def vx(self, t):
+        """Horizontal velocity (m/s) at time(s) t (the slope of the segment t is on)."""
+        tl = self._local(t)
+        i = np.clip(np.searchsorted(self.times, tl, side="right") - 1, 0, len(self.times) - 2)
+        return (self.xs[i + 1] - self.xs[i]) / (self.times[i + 1] - self.times[i])
+
+
+# --------------------------------------------------------------------------- #
+# trajectory generators
+# --------------------------------------------------------------------------- #
+def back_and_forth(x_min, x_max, speed=cfg.HUMAN_WALK_SPEED, pause=cfg.HUMAN_PAUSE):
+    """Regular patrol: walk x_min -> x_max, wait `pause` s, walk back, wait, repeat."""
+    if x_max <= x_min or speed <= 0:
+        raise ValueError("need x_max > x_min and speed > 0")
+    walk = (x_max - x_min) / speed
+    times, xs = [0.0], [x_min]
+    for target in (x_max, x_min):
+        times.append(times[-1] + walk)
+        xs.append(target)
+        if pause > 0:
+            times.append(times[-1] + pause)
+            xs.append(target)
+    return Trajectory(times, xs)
+
+
+def random_walk(rng, x_min, x_max, n_legs=cfg.HUMAN_RANDOM_LEGS,
+                speed_range=cfg.HUMAN_SPEED_RANGE, pause_range=cfg.HUMAN_PAUSE_RANGE,
+                min_leg=0.3, start=None):
+    """Irregular motion, like a worker on site: walk to a random spot at a random
+    speed, sometimes stop for a random time, change direction, ...
+
+    The last leg returns to the start so the trajectory can repeat smoothly.
+    """
+    if x_max - x_min < 2 * min_leg:
+        raise ValueError("walking region is too small")
+    x = float(rng.uniform(x_min, x_max)) if start is None else float(start)
+    times, xs = [0.0], [x]
+
+    def leg(target):
+        dist = abs(target - xs[-1])
+        if dist > 1e-9:
+            times.append(times[-1] + dist / rng.uniform(*speed_range))
+            xs.append(target)
+        if rng.random() < 0.5:                      # stop here for a moment
+            times.append(times[-1] + rng.uniform(*pause_range))
+            xs.append(target)
+
+    for _ in range(n_legs):
+        for _ in range(20):                         # avoid tiny, invisible steps
+            target = float(rng.uniform(x_min, x_max))
+            if abs(target - xs[-1]) >= min_leg:
+                break
+        leg(target)
+    leg(xs[0])
+    if len(times) < 2:                              # degenerate: never moved
+        times.append(1.0)
+        xs.append(xs[0])
+    return Trajectory(times, xs)
+
+
+# --------------------------------------------------------------------------- #
+# the person
+# --------------------------------------------------------------------------- #
+@dataclass
+class Human:
+    name: str
+    trajectory: Trajectory
+    height: float = cfg.HUMAN_HEIGHT
+    radius: float = cfg.HUMAN_RADIUS
+    floor_y: float = 0.0
+    arc_points: int = 6                 # polygon vertices per rounded end
+    _template: np.ndarray = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        if self.height <= 2 * self.radius:
+            raise ValueError("height must be larger than the body width")
+        # Capsule centred on x = 0, standing on the floor. The polygon's vertices
+        # lie ON the true capsule and the shape is convex, so it is slightly
+        # smaller than the capsule (at most radius * (1 - cos(pi / (2 * arcs)))).
+        r = self.radius
+        bottom, top = self.floor_y + r, self.floor_y + self.height - r
+        a = np.linspace(0.0, np.pi, self.arc_points + 1)
+        upper = np.stack([r * np.cos(a), top + r * np.sin(a)], axis=1)            # head, right -> left
+        lower = np.stack([-r * np.cos(a), bottom - r * np.sin(a)], axis=1)        # feet, left -> right
+        self._template = np.concatenate([upper, lower])                          # CCW
+
+    # ------------------------------------------------------------ state
+    def position(self, t):
+        """(x, y) of the body centre at time t."""
+        return np.array([float(self.trajectory.x(t)), self.floor_y + self.height / 2])
+
+    def velocity(self, t):
+        """(vx, vy) in m/s at time t (vy is always 0: the person walks on the floor)."""
+        return np.array([float(self.trajectory.vx(t)), 0.0])
+
+    def speed(self, t):
+        return abs(float(self.trajectory.vx(t)))
+
+    def axis(self, t):
+        """Centre segment of the body capsule at time t: (bottom point, top point)."""
+        x = float(self.trajectory.x(t))
+        return (np.array([x, self.floor_y + self.radius]),
+                np.array([x, self.floor_y + self.height - self.radius]))
+
+    def polygon(self, t):
+        """Convex CCW polygon of the body at time t (used by the collision checker)."""
+        return self._template + np.array([float(self.trajectory.x(t)), 0.0])
+
+    def distance_to_points(self, points, t):
+        """Distance (m) from point(s) to the body surface at time t (negative inside)."""
+        from geometry import point_segment_distance
+        a, b = self.axis(t)
+        return point_segment_distance(np.asarray(points, float), a, b) - self.radius
+
+    def clearance_to_capsules(self, seg_a, seg_b, radii, t):
+        """Smallest gap (m) between capsules (segments seg_a[i]-seg_b[i] with
+        radius radii[i], e.g. the robot's parts) and the body at time t.
+        Uses the exact body capsule; <= 0 means contact."""
+        from geometry import segment_segment_distance
+        a, b = self.axis(t)
+        d = segment_segment_distance(np.asarray(seg_a, float), np.asarray(seg_b, float), a, b)
+        return float(np.min(d - np.asarray(radii, float) - self.radius))
+
+    def occupied_interval(self, t0, t1, samples=50):
+        """(x_min, x_max) of the body over the time window [t0, t1] (sampled).
+
+        A planner that knows the person's future motion could treat this whole
+        band as blocked: a simple form of "prediction" for later steps.
+        """
+        xs = self.trajectory.x(np.linspace(t0, t1, samples))
+        return float(xs.min() - self.radius), float(xs.max() + self.radius)
+
+
+def default_human(pattern=cfg.HUMAN_PATTERN, seed=cfg.HUMAN_SEED, region=cfg.HUMAN_REGION):
+    """The person used by the simulator: `pattern` is "walk" or "random"."""
+    x_min, x_max = region
+    if pattern == "walk":
+        traj = back_and_forth(x_min, x_max)
+    elif pattern == "random":
+        traj = random_walk(np.random.default_rng(seed), x_min, x_max)
+    else:
+        raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
+    return Human("Person", traj)

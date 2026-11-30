@@ -1,0 +1,110 @@
+"""
+human_demo.py - record the moving person and the arm as an animated GIF (or PNG
+frames), without opening a window.
+
+The arm follows an ordinary RRT-Connect plan made for the STATIC scene while the
+person walks near station B. The planner does not know about the person, so the
+recording shows the problem that replanning (a later step) has to solve: the
+robot turns red when it touches the person.
+
+    python human_demo.py                         # -> results/human_demo.gif
+    python human_demo.py --pattern walk --seed 3 --out results/walk.gif
+    python human_demo.py --frames-dir results/frames   # PNG frames, no Pillow needed
+
+Writing a GIF needs Pillow (pip install pillow); it is optional, like OMPL.
+"""
+import argparse
+import os
+import sys
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Record the moving person scene.")
+    parser.add_argument("--pattern", choices=["walk", "random"], default="random",
+                        help="person motion: regular back-and-forth or irregular random walk")
+    parser.add_argument("--seed", type=int, default=3, help="planner seed (repeatable plan)")
+    parser.add_argument("--human-seed", type=int, default=None, help="seed of the random walk")
+    parser.add_argument("--duration", type=float, default=0.0,
+                        help="seconds to record (default: until the task is done, max 60)")
+    parser.add_argument("--fps", type=int, default=12, help="frames per second of the recording")
+    parser.add_argument("--speed", type=float, default=1.0, help="robot animation speed factor")
+    parser.add_argument("--scale", type=float, default=0.5, help="image size relative to the window")
+    parser.add_argument("--out", default=os.path.join("results", "human_demo.gif"))
+    parser.add_argument("--contact-png", default="", help="also save the first contact frame as a PNG")
+    parser.add_argument("--frames-dir", default="", help="save PNG frames here instead of a GIF")
+    args = parser.parse_args(argv)
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    import pygame
+
+    import config as cfg
+    if args.human_seed is not None:
+        cfg.HUMAN_SEED = args.human_seed
+    from main import build_widgets
+    from render import VIEW_W, Renderer
+    from simulation import Simulation
+
+    pygame.init()
+    screen = pygame.display.set_mode((cfg.WINDOW_WIDTH, cfg.WINDOW_HEIGHT))
+    sim = Simulation(seed=args.seed)
+    renderer = Renderer(screen)
+    widgets = build_widgets(sim, renderer)
+    sim.speed = args.speed
+    renderer.show["ghosts"] = False      # a lighter picture: tool path only
+
+    sim.request_plan()                   # plan for the static scene (the person is ignored)
+    sim._worker.join()
+    sim.update(0.0)
+    if not sim.plan_valid:
+        print(f"planning failed: {sim.status}")
+        return 1
+    sim.toggle_human(args.pattern)       # the person starts walking at t = 0
+    sim.start_pause()
+
+    dt = 1.0 / args.fps
+    limit = args.duration or 60.0
+    size = (int(VIEW_W * args.scale), int(cfg.WINDOW_HEIGHT * args.scale))
+    frames, min_gap, t = [], float("inf"), 0.0
+    while t <= limit:
+        renderer.draw(sim, widgets)
+        world = screen.subsurface(pygame.Rect(0, 0, VIEW_W, cfg.WINDOW_HEIGHT))
+        frames.append(pygame.transform.smoothscale(world, size))
+        gap = sim.human_clearance()
+        if args.contact_png and gap <= 0.0 and min_gap > 0.0:
+            os.makedirs(os.path.dirname(args.contact_png) or ".", exist_ok=True)
+            pygame.image.save(world, args.contact_png)
+        min_gap = min(min_gap, gap)
+        if not args.duration and sim.state == "done":
+            for _ in range(args.fps):    # hold the last frame for a second
+                frames.append(frames[-1])
+            break
+        sim.update(dt)
+        t += dt
+
+    summary = (f"pattern={args.pattern} seed={args.seed} human_seed={cfg.HUMAN_SEED} "
+               f"recorded={t:.1f}s frames={len(frames)} state={sim.state} "
+               f"min_gap={min_gap:.3f}m contact_time={sim.human_contact_time:.2f}s")
+    if args.frames_dir:
+        os.makedirs(args.frames_dir, exist_ok=True)
+        for i, f in enumerate(frames):
+            pygame.image.save(f, os.path.join(args.frames_dir, f"frame_{i:04d}.png"))
+        print(f"saved {len(frames)} frames to {args.frames_dir}  {summary}")
+    else:
+        try:
+            from PIL import Image
+        except ImportError:
+            print("Pillow is not installed: use --frames-dir, or pip install pillow")
+            return 1
+        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+        images = [Image.frombytes("RGB", size, pygame.image.tobytes(f, "RGB")) for f in frames]
+        images = [im.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for im in images]
+        images[0].save(args.out, save_all=True, append_images=images[1:],
+                       duration=int(1000 / args.fps), loop=0, optimize=True)
+        print(f"saved {args.out}  {summary}")
+    pygame.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

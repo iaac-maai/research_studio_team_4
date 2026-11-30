@@ -59,6 +59,11 @@ class Environment:
         self.object_angle = 0.0
         self.object_station = None   # "A", "B" or None while carried
         self.version = 0             # increases on every change (invalidates plans)
+        # Moving obstacles (human.Human). Their shape depends on the time, so
+        # collision_polygons() uses them at `self.time` (seconds). Empty by default:
+        # without people the environment is exactly the static one.
+        self.humans = []
+        self.time = 0.0
         self.place_object_at("A")
 
     # ------------------------------------------------------------- creation
@@ -109,12 +114,26 @@ class Environment:
         return PlanarArm.box_corners(self.object_center, self.object_angle, self.object_half_size())
 
     # ------------------------------------------------------- collision data
-    def collision_polygons(self, include_object=True):
-        """List of (name, CCW polygon) used by the collision checker."""
+    def collision_polygons(self, include_object=True, include_humans=True):
+        """List of (name, CCW polygon) used by the collision checker.
+
+        People are included as they are at `self.time`: a snapshot. A
+        CollisionChecker built from it does not follow the person afterwards.
+        """
         polys = [(o.name, o.points) for o in self.obstacles]
         if include_object and self.object_station is not None:
             polys.append(("object", self.object_corners()))
+        if include_humans:
+            polys.extend((h.name, h.polygon(self.time)) for h in self.humans)
         return polys
+
+    def without_humans(self):
+        """Copy of the environment with only the static obstacles."""
+        humans, self.humans = self.humans, []
+        try:
+            return self.copy()
+        finally:
+            self.humans = humans
 
     # ---------------------------------------------------------- interaction
     def movable_obstacle_at(self, p):

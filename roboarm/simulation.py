@@ -27,6 +27,7 @@ import config as cfg
 from attempt import naive_attempt
 from collision import CollisionChecker
 from environment import Environment
+from human import default_human
 from metrics import append_log, densify
 from pick_place import GripperAction, Move, TaskPlanner
 from robot import HeldObject, PlanarArm, wrap_angle
@@ -74,6 +75,9 @@ class Simulation:
         self._job = 0                   # results of older (reset) planning jobs are ignored
         self.planning_started = 0.0
         self.planning_what = ""
+        self.human_contact_time = 0.0   # seconds the arm has been touching the person
+        if cfg.HUMAN_ENABLED:
+            self.env.humans.append(default_human())
 
     # ------------------------------------------------------------ helpers
     def set_status(self, text, level="info"):
@@ -107,6 +111,38 @@ class Simulation:
         elif self.state == "done":
             self.state = "idle"
 
+    # ------------------------------------------------------------ person
+    @property
+    def human(self):
+        return self.env.humans[0] if self.env.humans else None
+
+    def toggle_human(self, pattern=None):
+        """Add / remove the moving person. The planner ignores the person for now:
+        plans are made for the static scene, so the person can walk into the arm."""
+        if self.env.humans and pattern is None:
+            self.env.humans.clear()
+            self.set_status("Person removed.")
+            return
+        self.env.humans[:] = [default_human(pattern or cfg.HUMAN_PATTERN)]
+        self.env.time = 0.0
+        self.human_contact_time = 0.0
+        self.set_status("A person is walking near station B. The planner does not see the person yet: "
+                        "a red arm means contact.", "warn")
+
+    def _advance_time(self, dt):
+        """The person keeps walking whatever the robot is doing (even when paused)."""
+        self.env.time += dt
+        if self.env.humans and dt > 0 and self.human_clearance() <= 0.0:
+            self.human_contact_time += dt
+
+    def human_clearance(self):
+        """Smallest distance (m) between the robot (incl. a carried object) and the
+        person right now; <= 0 means contact. inf without a person."""
+        if not self.env.humans:
+            return float("inf")
+        sa, sb, radii = self.robot.collision_parts(self.q[None], self.finger, self.held)
+        return min(h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time) for h in self.env.humans)
+
     # ------------------------------------------------------------ editing
     def on_environment_changed(self):
         self.scene_version += 1
@@ -124,7 +160,7 @@ class Simulation:
         at least PLANNING_MARGIN clearance). Deterministic (fixed seed).
         """
         configured = np.radians(cfg.HOME_CONFIG_DEG[:self.robot.n_joints])
-        env = self.env.copy()
+        env = self.env.without_humans()
         env.place_object_at("A")                       # Reset puts the object back on table A
         checker = CollisionChecker(self.robot, env, gripper_closed=False)
         if checker.is_valid(configured):
@@ -241,7 +277,7 @@ class Simulation:
     def request_plan(self):
         """Plan the pick-and-place task from the current state."""
         self._pause_for_planning()
-        robot, env, q, held = self.robot.copy(), self.env.copy(), self.q.copy(), self.held
+        robot, env, q, held = self.robot.copy(), self.env.without_humans(), self.q.copy(), self.held
         seed = int(self.rng.integers(2 ** 31))
         self._start_worker("pick and place",
                            lambda cancel: self._planner(robot, env, seed, cancel).plan_pick_and_place(q, held))
@@ -251,7 +287,7 @@ class Simulation:
             self.set_status("No joint goal stored yet: move the arm and press G first.", "warn")
             return
         self._pause_for_planning()
-        robot, env, q, held, goal = self.robot.copy(), self.env.copy(), self.q.copy(), self.held, self.custom_goal
+        robot, env, q, held, goal = self.robot.copy(), self.env.without_humans(), self.q.copy(), self.held, self.custom_goal
         seed = int(self.rng.integers(2 ** 31))
         self._start_worker("joint goal",
                            lambda cancel: self._planner(robot, env, seed, cancel).plan_joint_goal(q, goal, held))
@@ -261,7 +297,7 @@ class Simulation:
         if self.state == "running":
             self.set_status("Pause the animation before regenerating obstacles.", "warn")
             return
-        robot, env, q, held = self.robot.copy(), self.env.copy(), self.q.copy(), self.held
+        robot, env, q, held = self.robot.copy(), self.env.without_humans(), self.q.copy(), self.held
         seed = int(self.rng.integers(2 ** 31))
 
         def work(cancel):
@@ -377,7 +413,7 @@ class Simulation:
     # ------------------------------------------------------------ naive attempt
     def _start_attempt(self, reason):
         """Planning failed: show the arm trying anyway (see attempt.py)."""
-        att = naive_attempt(self.robot, self.env, self.q, self.held, np.random.default_rng(0))
+        att = naive_attempt(self.robot, self.env.without_humans(), self.q, self.held, np.random.default_rng(0))
         if len(att.path) < 2:
             self.set_status(f"{att.message}  (Planning failed: {reason})", "error")
             return
@@ -426,6 +462,7 @@ class Simulation:
 
     def update(self, dt):
         self.poll_worker()
+        self._advance_time(dt)
         if self.state == "attempt" and self.attempt is not None:
             self._update_attempt(dt)
             return

@@ -73,6 +73,23 @@ REGENERATE_JITTER_Y = 0.45
 REGENERATE_ATTEMPTS = 12
 
 # --------------------------------------------------------------------------- #
+# Moving person (human.py). A dynamic obstacle that walks along the floor.
+# The planner does NOT react to the person yet (replanning is a later step):
+# plans are computed ignoring the person, so contacts show what goes wrong.
+# --------------------------------------------------------------------------- #
+HUMAN_ENABLED = False          # start with the person in the scene (key W toggles)
+HUMAN_PATTERN = "random"       # "walk" (regular back and forth) or "random" (irregular)
+HUMAN_SEED = 7                 # seed of the "random" pattern (repeatable motion)
+HUMAN_REGION = (0.75, 3.3)     # x range (m) the person walks in (near station B)
+HUMAN_HEIGHT = 1.80            # m (body drawn as a capsule standing on the floor)
+HUMAN_RADIUS = 0.25            # m (half the body width in this side view)
+HUMAN_WALK_SPEED = 0.8         # m/s for the "walk" pattern
+HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
+HUMAN_SPEED_RANGE = (0.3, 1.4) # m/s for each leg of the "random" pattern (1.4 ~ brisk walk)
+HUMAN_PAUSE_RANGE = (0.5, 3.0) # s for the random stops of the "random" pattern
+HUMAN_RANDOM_LEGS = 8          # legs before the "random" pattern repeats
+
+# --------------------------------------------------------------------------- #
 # Motion planning
 # --------------------------------------------------------------------------- #
 PLANNER_BACKEND = "rrt_connect"   # "rrt_connect" (built-in) or "ompl" (optional)
@@ -145,6 +162,9 @@ COLORS = {
     "clearance": (20, 170, 90),
     "collision": (226, 50, 50),
     "custom_goal": (140, 90, 200),
+    "human": (232, 196, 60),
+    "human_edge": (120, 92, 20),
+    "human_contact": (226, 50, 50),
     "panel": (36, 40, 52),
     "panel_text": (225, 228, 235),
     "panel_dim": (140, 146, 160),
