@@ -18,14 +18,27 @@ Can reinforcement learning find efficient, collision-free trajectories
 for a robotic arm, and how does its performance compare with classical
 motion-planning algorithms?
 
+Extension (agreed by the team, DRAFT - to confirm): how do both approaches
+cope when a person moves through the arm's workspace? Motivation:
+assisting with drywall assembly, where workers walk next to the robot.
+Stopping near people is safe but slow; the aim is motion that stays
+safe without stalling.
+
 ## Scope
 
 Start with static, fully known 2D environments. Study how obstacles,
 link lengths and joint limits affect reachability and feasible paths.
 
+Then add a SIMULATED moving person: a dynamic obstacle walking along the
+floor, whose current position and velocity are known exactly (no sensors).
+Compare reactions (ignore, stop, replan) and safety separations (fixed,
+speed-dependent, directional), inspired by ISO/TS 15066 speed and
+separation monitoring.
+
 Physical-robot experiments are optional future work.
-Human tracking, worker personalisation and construction-task modelling
-are outside the current scope.
+Real human sensing (cameras, tracking), predicting human intent, worker
+personalisation and construction-task modelling remain outside the
+current scope.
 
 ## Methodology
 
@@ -56,6 +69,15 @@ Implemented in `roboarm/`:
 - Interactive visualisation.
 - Metrics, benchmark tooling and automated tests.
 - Optional OMPL adapter.
+- A simulated moving person and three reactions: ignore, stop, replan
+  (PRs #8, #9). First results over 10 seeds (reproduced 2026-11-30) are
+  in `roboarm/README.md`.
+
+In review (open PRs, not yet in main):
+- Separation that grows with the person's speed (#10) and a directional
+  separation swept ahead of the person (#11).
+- MuJoCo physics version (`robot-mujoco`), environment CSV layouts
+  (#7) and the RL experiment protocol (`rl-experiments`).
 
 A separate point-navigation implementation has not been established
 by this audit. The arm implementation already exists, despite the
