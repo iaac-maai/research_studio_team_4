@@ -27,6 +27,8 @@ def main(argv=None):
                         help="how the arm reacts to the person (see human_aware.py)")
     parser.add_argument("--distance", type=float, default=None,
                         help="separation (m) for stop / replan (default: config.HUMAN_MARGIN)")
+    parser.add_argument("--margin-mode", choices=["fixed", "speed"], default=None,
+                        help="separation fixed, or growing with the person's speed (default: config)")
     parser.add_argument("--seed", type=int, default=3, help="planner seed (repeatable plan)")
     parser.add_argument("--human-seed", type=int, default=None, help="seed of the random walk")
     parser.add_argument("--duration", type=float, default=0.0,
@@ -49,6 +51,8 @@ def main(argv=None):
     if args.distance is not None:
         cfg.HUMAN_MARGIN = cfg.STOP_DISTANCE = args.distance
         cfg.RESUME_DISTANCE = args.distance + 0.2
+    if args.margin_mode is not None:
+        cfg.HUMAN_MARGIN_MODE = args.margin_mode
     from main import build_widgets
     from render import VIEW_W, Renderer
     from simulation import Simulation

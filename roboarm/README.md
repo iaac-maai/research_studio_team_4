@@ -50,6 +50,7 @@ python benchmark.py --runs 20              # statistics over many plans, no grap
 python main.py --human random --policy replan   # start with a moving person and choose the reaction
 python human_demo.py --policy replan       # record the person + arm as results/human_demo.gif (needs Pillow)
 python human_benchmark.py --runs 10        # compare none / stop / replan on the same plans and person motions
+python human_benchmark.py --margin-mode speed   # same, with a separation that grows with the person's speed
 ```
 
 Every adjustable number (sizes, joint limits, obstacle layout, planner settings, colours) is in [config.py](config.py).
@@ -246,6 +247,8 @@ Three policies, chosen with `M` in the app, `--policy` on the command line or `H
 | `stop` | Baseline. Stops when the gap to the person is below `STOP_DISTANCE`, resumes when it is above `RESUME_DISTANCE` (0.2 m more, so it does not flicker on and off at the threshold). |
 | `replan` | Every `REPLAN_PERIOD` (0.5 s), and at the start of each motion, checks whether the **rest of the current motion** keeps `HUMAN_MARGIN` from the person *where the person is now*. If not, and the motion is a free-space one (transit or carry), RRT-Connect plans again from the current pose to the end of that motion with the person, inflated by `HUMAN_MARGIN`, as an obstacle. If there is no such path (the person stands where the arm has to go, or the motion is a straight vertical approach that cannot detour) the arm waits and tries again at the next check. |
 
+**Separation that grows with the person's speed.** `HUMAN_MARGIN`, `STOP_DISTANCE` and `RESUME_DISTANCE` are base values. With `HUMAN_MARGIN_MODE = "fixed"` (default) they are used as they are. With `"speed"` (`--margin-mode speed` in `human_benchmark.py` and `human_demo.py`), each becomes `base + person speed × HUMAN_REACTION_TIME` (0.5 s, the check period), capped at `HUMAN_MARGIN_MAX` (1.0 m): the distance the person can walk before the robot looks again. This is a simplified form of ISO/TS 15066 speed and separation monitoring; the robot's own stopping distance is not included. Example: standing 0.2 m, walking at 1 m/s 0.7 m, at 1.4 m/s 0.9 m. The margin is the same in every direction (`human_aware.safety_margin`). The dashed outline in the app shows it.
+
 Simplifications to keep in mind: the replanner sees a **snapshot** of the person, with no prediction of where they are going; simulated time stops while RRT-Connect runs (its real computing time is measured and reported, not charged to the robot); and the simulated person does **not** avoid the robot, so they can walk into an arm that is waiting. For that reason contact is split into contact **while the arm moves** (what speed and separation monitoring in ISO/TS 15066 forbids) and contact with a **stopped** arm.
 
 `python human_benchmark.py` runs every policy on the same static plan (planner seed k) and the same person motion (random walk, seed k), k = 1…10, simulation step 1/30 s, animation speed 1×, timeout 90 s. Results with the default separation of 0.2 m, and with 0.3 m (`--distance 0.3`), on the cloud machine used for development:
@@ -271,10 +274,28 @@ Min gap is the mean over runs of each run's smallest distance (negative = overla
 What these first numbers say:
 
 - **Ignoring the person** is fastest, but the arm touched the person while moving in all 10 runs.
-- **Stopping** never touched the person while moving, but often never finished: when the arm waits above table B, the person keeps walking under it, so the gap rarely becomes large enough to resume. With 0.3 m it never resumed in time. This is the problem point 3 of the research context describes: systems that simply stop near people become slow.
-- **Replanning** finished most runs and kept contact while moving close to zero, at the cost of extra time (mostly waiting: in this layout there is rarely a detour around a person standing under the arm, so most "replans" end in "wait"). A few short contacts while moving remain because the person moves between two checks: a margin that grows with the person's speed (the next step) or prediction should remove them.
+- **Stopping** never touched the person while moving, but often never finished: when the arm waits above table B, the person keeps walking under it, so the gap rarely becomes large enough to resume. With 0.3 m it never resumed in time. Systems that simply stop near people become slow.
+- **Replanning** finished most runs and kept contact while moving close to zero, at the cost of extra time (mostly waiting: in this layout there is rarely a detour around a person standing under the arm, so most "replans" end in "wait"). A few short contacts while moving remain because the person moves between two checks (at 1.4 m/s a person walks 0.7 m in 0.5 s, more than the 0.2 m margin).
 
-Planned next steps, each building on this module: a safety margin that grows with speed (as in ISO/TS 15066 speed and separation monitoring), richer metrics and scenarios, then the same scenario for an RL policy.
+**Reproduced and compared with the speed-dependent separation** (2026-11-30, MacBook, Python 3.12, same command, seeds 1–10, base separation 0.2 m). With `--margin-mode fixed` the 30 rows are identical to `results/human_benchmark_d0.20.csv` in every column except `replan_compute_s` (real computing time: 3.31 s per run on this machine, 10.92 s on the cloud machine). With `--margin-mode speed`:
+
+| policy | margin | success | task time (s, successful runs) | min gap (m) | runs with contact while moving | contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried | replan compute (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| none | – | 10/10 | 30.7 ± 1.7 | -0.28 | 10/10 | 2.47 | 0.06 | 0.0 | 0.0 | 0 / 0 | 0.00 |
+| stop | fixed | 4/10 | 49.2 ± 7.6 | -0.30 | 0/10 | 0.00 | 14.04 | 4.5 | 46.1 | 0 / 0 | 0.00 |
+| stop | speed | 2/10 | 74.2 ± 1.7 | -0.31 | 0/10 | 0.00 | 17.78 | 8.7 | 61.3 | 0 / 0 | 0.00 |
+| replan | fixed | 10/10 | 57.2 ± 9.7 | -0.20 | 2/10 | 0.02 | 1.82 | 8.2 | 25.9 | 24 / 468 | 3.31 |
+| replan | speed | 5/10 | 71.6 ± 3.8 | -0.15 | 0/10 | 0.00 | 2.88 | 10.5 | 53.0 | 28 / 928 | 6.75 |
+
+CSVs: `results/human_benchmark_d0.20_fixed_20261130_115825.csv`, `results/human_benchmark_d0.20_speed_20261130_115904.csv`. The benchmark now writes a new time-stamped file on every run, so earlier results are never overwritten.
+
+What this says (10 runs, one layout, one walking region: an indication, not a conclusion):
+
+- The speed-dependent separation removed contact while the arm moves for **replan** (2/10 → 0/10), which confirms the cause above.
+- It cost a lot: **replan** finished 5/10 instead of 10/10 and took longer. A walking person is inflated by up to 0.9 m in every direction, and in this layout there is rarely a detour, so the arm mostly waits (28 of 928 replanning attempts found a path). The 2 removed contacts lasted 0.02 s on average.
+- Contact with a **stopped** arm remains (negative min gap): the simulated person does not avoid the robot. No margin can fix that.
+
+Planned next steps, each building on this module: a directional separation (longer only in the direction the person walks, using the current velocity, not the future trajectory), richer metrics and scenarios, then the same scenario for an RL policy.
 
 ### Comparing with reinforcement learning
 

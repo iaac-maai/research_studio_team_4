@@ -16,6 +16,11 @@ follows it, a "policy" decides every frame whether the arm may keep moving:
           to go, or the move is a straight approach that cannot detour), wait
           and try again at the next check.
 
+The separation (HUMAN_MARGIN, STOP_DISTANCE, RESUME_DISTANCE) is a base value.
+With HUMAN_MARGIN_MODE = "speed" it grows with the person's current speed:
+base + speed x HUMAN_REACTION_TIME (see safety_margin), so a walking person is
+kept further away than a person standing still.
+
 Important simplifications (see README):
   * The planner sees a SNAPSHOT of the person: no prediction of where the person
     will be. The margin and the check period have to absorb the person's motion
@@ -34,6 +39,29 @@ from collision import CollisionChecker
 from planner import PlanningProblem, make_planner, shortcut_path
 
 POLICIES = ("none", "stop", "replan")
+MARGIN_MODES = ("fixed", "speed")
+
+
+def safety_margin(human, t, base, mode=None, reaction_time=None, max_margin=None):
+    """Separation (m) to keep from `human` at time t.
+
+    fixed : base
+    speed : base + |person speed| x reaction_time, capped at max_margin
+            (the distance the person can walk before the robot reacts; a
+            simplified form of ISO/TS 15066 speed and separation monitoring,
+            without the robot's own stopping distance)
+
+    Unset arguments are read from config.py when called, so scripts can change them.
+    The cap never makes the margin smaller than `base`.
+    """
+    mode = cfg.HUMAN_MARGIN_MODE if mode is None else mode
+    if mode == "fixed":
+        return float(base)
+    if mode == "speed":
+        reaction_time = cfg.HUMAN_REACTION_TIME if reaction_time is None else reaction_time
+        max_margin = cfg.HUMAN_MARGIN_MAX if max_margin is None else max_margin
+        return float(min(base + human.speed(t) * reaction_time, max(base, max_margin)))
+    raise ValueError(f"unknown margin mode {mode!r}; use one of {MARGIN_MODES}")
 
 
 class _PersonScene:
@@ -47,9 +75,10 @@ class _PersonScene:
 
 
 def person_checker(robot, humans, t, margin, held, gripper_closed):
-    """CollisionChecker that only looks at the people (inflated by `margin`) at time t.
-    The static obstacles are not needed: the plan already avoids them."""
-    inflated = [h.inflated(margin) for h in humans]
+    """CollisionChecker that only looks at the people at time t, each inflated by
+    safety_margin(person, t, margin). The static obstacles are not needed: the
+    plan already avoids them."""
+    inflated = [h.inflated(safety_margin(h, t, margin)) for h in humans]
     return CollisionChecker(robot, _PersonScene(inflated, t), held, gripper_closed=gripper_closed, margin=0.0)
 
 
@@ -57,9 +86,10 @@ def replan_move(robot, env, q, goal, held, rng, margin=cfg.HUMAN_MARGIN,
                 max_iterations=cfg.REPLAN_MAX_ITERATIONS, shortcut_iterations=cfg.SHORTCUT_ITERATIONS,
                 backend=None):
     """RRT-Connect from q to goal in `env` (static obstacles + people at env.time,
-    each person inflated by `margin`). Returns (path or None, message)."""
+    each person inflated by safety_margin(person, env.time, margin)).
+    Returns (path or None, message)."""
     scene = env.without_humans()
-    scene.humans = [h.inflated(margin) for h in env.humans]
+    scene.humans = [h.inflated(safety_margin(h, env.time, margin)) for h in env.humans]
     scene.time = env.time
     closed = held is not None
     free = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.PLANNING_MARGIN)
@@ -120,11 +150,15 @@ class HumanGuard:
 
     # ------------------------------------------------------------ baseline
     def _update_stop(self, sim):
-        gap = sim.human_clearance()
+        # Gap to each person, compared with that person's own (possibly speed-dependent) distance
+        t = sim.env.time
+        sa, sb, radii = sim.robot.collision_parts(sim.q[None], sim.finger, sim.held)
+        gaps = [(h, h.clearance_to_capsules(sa[0], sb[0], radii, t)) for h in sim.env.humans]
         if self.holding:
-            self._set_hold(gap <= cfg.RESUME_DISTANCE, "person nearby: waiting")
+            hold = any(gap <= safety_margin(h, t, cfg.RESUME_DISTANCE) for h, gap in gaps)
         else:
-            self._set_hold(gap < cfg.STOP_DISTANCE, "person nearby: waiting")
+            hold = any(gap < safety_margin(h, t, cfg.STOP_DISTANCE) for h, gap in gaps)
+        self._set_hold(hold, "person nearby: waiting")
 
     # ------------------------------------------------------------ replanning
     def _update_replan(self, sim, dt):

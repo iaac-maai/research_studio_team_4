@@ -74,8 +74,8 @@ REGENERATE_ATTEMPTS = 12
 
 # --------------------------------------------------------------------------- #
 # Moving person (human.py). A dynamic obstacle that walks along the floor.
-# The planner does NOT react to the person yet (replanning is a later step):
-# plans are computed ignoring the person, so contacts show what goes wrong.
+# The task plan is computed for the static scene (ignoring the person); while
+# the arm executes it, HUMAN_POLICY below decides how it reacts (human_aware.py).
 # --------------------------------------------------------------------------- #
 HUMAN_ENABLED = False          # start with the person in the scene (key W toggles)
 HUMAN_PATTERN = "random"       # "walk" (regular back and forth) or "random" (irregular)
@@ -96,11 +96,22 @@ HUMAN_RANDOM_LEGS = 8          # legs before the "random" pattern repeats
 #   "replan" every REPLAN_PERIOD s check the rest of the current motion against
 #            the person (inflated by HUMAN_MARGIN); if unsafe, RRT-Connect again
 HUMAN_POLICY = "replan"
-HUMAN_MARGIN = 0.2             # m kept from the person by "replan" (fixed; speed-dependent is a later step)
-STOP_DISTANCE = 0.2            # m: "stop" halts below this gap
-RESUME_DISTANCE = 0.4          # m: "stop" resumes above this gap
+HUMAN_MARGIN = 0.2             # m kept from the person by "replan" (the base margin m0, see HUMAN_MARGIN_MODE)
+STOP_DISTANCE = 0.2            # m: "stop" halts below this gap (base value, see HUMAN_MARGIN_MODE)
+RESUME_DISTANCE = 0.4          # m: "stop" resumes above this gap (base value, see HUMAN_MARGIN_MODE)
 REPLAN_PERIOD = 0.5            # s between safety checks of the current motion
 REPLAN_MAX_ITERATIONS = 4000   # RRT-Connect samples per replanning query (kept small: it must be fast)
+
+# How the separation above depends on how fast the person walks (human_aware.safety_margin):
+#   "fixed"  the separation is the base value, whatever the person's speed
+#   "speed"  separation = base + person speed x HUMAN_REACTION_TIME, capped at
+#            HUMAN_MARGIN_MAX: the distance the person can walk before the robot
+#            reacts (simplified ISO/TS 15066 speed and separation monitoring;
+#            the robot's own stopping distance is not included)
+# Applied the same way to HUMAN_MARGIN ("replan") and STOP/RESUME_DISTANCE ("stop").
+HUMAN_MARGIN_MODE = "fixed"
+HUMAN_REACTION_TIME = 0.5      # s: the robot looks at the person every REPLAN_PERIOD = 0.5 s
+HUMAN_MARGIN_MAX = 1.0         # m: upper limit of the speed-dependent separation
 
 # --------------------------------------------------------------------------- #
 # Motion planning
