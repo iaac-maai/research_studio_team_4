@@ -18,7 +18,7 @@ Can reinforcement learning find efficient, collision-free trajectories
 for a robotic arm, and how does its performance compare with classical
 motion-planning algorithms?
 
-Extension (agreed by the team, DRAFT - to confirm): how do both approaches
+Extension (agreed by the team on 2026-11-30): how do both approaches
 cope when a person moves through the arm's workspace? Motivation:
 assisting with drywall assembly, where workers walk next to the robot.
 Stopping near people is safe but slow; the aim is motion that stays
