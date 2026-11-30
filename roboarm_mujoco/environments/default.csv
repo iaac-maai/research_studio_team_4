@@ -1,0 +1,9 @@
+name,type,shape,x,y,width,height
+Left pillar,obstacle,box,-1.75,0.875,0.40,1.75
+Left beam,obstacle,box,-1.85,4.475,1.00,3.05
+Right pillar,obstacle,box,1.65,0.825,0.40,1.65
+Right beam,obstacle,box,2.00,4.55,0.90,2.90
+Centre stalactite,obstacle,box,0.00,5.225,1.00,1.55
+Table A,table,box,-2.90,0.45,1.10,0.90
+Table B,table,box,3.00,0.55,1.10,1.10
+Object,box,box,-2.90,1.05,0.30,0.30

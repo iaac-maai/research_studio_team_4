@@ -1,0 +1,4 @@
+name,type,shape,x,y,width,height
+Table A,table,box,-2.90,0.45,1.10,0.90
+Table B,table,box,3.00,0.55,1.10,1.10
+Object,box,box,-2.90,1.05,0.30,0.30

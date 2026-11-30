@@ -1,0 +1,15 @@
+name,type,shape,x,y,width,height
+Left block,obstacle,box,-1.40,0.55,0.50,1.10
+Left post,obstacle,circle,-1.90,3.30,0.60,0.60
+Left hanger,obstacle,box,-2.55,4.60,0.80,0.60
+Upper left ball,obstacle,circle,-3.40,3.60,0.60,0.60
+Overhead ball,obstacle,circle,-0.75,4.00,0.80,0.80
+Mid ball,obstacle,circle,-0.50,3.20,0.45,0.45
+Centre hanger,obstacle,box,0.30,5.20,1.00,1.60
+Right hanger,obstacle,box,1.30,5.10,0.50,0.80
+Right ball,obstacle,circle,2.30,3.80,0.80,0.80
+Right post,obstacle,circle,2.05,1.45,0.50,0.50
+Right block,obstacle,box,1.45,0.60,0.40,1.20
+Table A,table,box,-2.90,0.45,1.10,0.90
+Table B,table,box,3.00,0.55,1.10,1.10
+Object,box,box,-2.90,1.05,0.30,0.30
