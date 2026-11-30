@@ -51,6 +51,7 @@ python main.py --human random --policy replan   # start with a moving person and
 python human_demo.py --policy replan       # record the person + arm as results/human_demo.gif (needs Pillow)
 python human_benchmark.py --runs 10        # compare none / stop / replan on the same plans and person motions
 python human_benchmark.py --margin-mode speed   # same, with a separation that grows with the person's speed
+python human_benchmark.py --margin-mode directional   # same, separation swept ahead of the walking person
 ```
 
 Every adjustable number (sizes, joint limits, obstacle layout, planner settings, colours) is in [config.py](config.py).
@@ -249,6 +250,8 @@ Three policies, chosen with `M` in the app, `--policy` on the command line or `H
 
 **Separation that grows with the person's speed.** `HUMAN_MARGIN`, `STOP_DISTANCE` and `RESUME_DISTANCE` are base values. With `HUMAN_MARGIN_MODE = "fixed"` (default) they are used as they are. With `"speed"` (`--margin-mode speed` in `human_benchmark.py` and `human_demo.py`), each becomes `base + person speed × HUMAN_REACTION_TIME` (0.5 s, the check period), capped at `HUMAN_MARGIN_MAX` (1.0 m): the distance the person can walk before the robot looks again. This is a simplified form of ISO/TS 15066 speed and separation monitoring; the robot's own stopping distance is not included. Example: standing 0.2 m, walking at 1 m/s 0.7 m, at 1.4 m/s 0.9 m. The margin is the same in every direction (`human_aware.safety_margin`). The dashed outline in the app shows it.
 
+**Directional separation.** With `"directional"` (`--margin-mode directional`), the person keeps the base separation all around, and in addition the body is **swept ahead**, in the direction they walk, by `velocity × HUMAN_REACTION_TIME`: the area the body covers if it keeps walking for 0.5 s (a "swept volume"). Nothing extra is added behind the person. Same cap (`HUMAN_MARGIN_MAX`). It uses only the person's **current velocity**, what a sensor would measure, never the future trajectory the simulator knows. It assumes the person does not turn back within 0.5 s. `human_aware.forward_extension` gives the sweep, `Human.polygon_swept` / `Human.clearance_swept` the shape and the exact distance to it.
+
 Simplifications to keep in mind: the replanner sees a **snapshot** of the person, with no prediction of where they are going; simulated time stops while RRT-Connect runs (its real computing time is measured and reported, not charged to the robot); and the simulated person does **not** avoid the robot, so they can walk into an arm that is waiting. For that reason contact is split into contact **while the arm moves** (what speed and separation monitoring in ISO/TS 15066 forbids) and contact with a **stopped** arm.
 
 `python human_benchmark.py` runs every policy on the same static plan (planner seed k) and the same person motion (random walk, seed k), k = 1…10, simulation step 1/30 s, animation speed 1×, timeout 90 s. Results with the default separation of 0.2 m, and with 0.3 m (`--distance 0.3`), on the cloud machine used for development:
@@ -295,7 +298,21 @@ What this says (10 runs, one layout, one walking region: an indication, not a co
 - It cost a lot: **replan** finished 5/10 instead of 10/10 and took longer. A walking person is inflated by up to 0.9 m in every direction, and in this layout there is rarely a detour, so the arm mostly waits (28 of 928 replanning attempts found a path). The 2 removed contacts lasted 0.02 s on average.
 - Contact with a **stopped** arm remains (negative min gap): the simulated person does not avoid the robot. No margin can fix that.
 
-Planned next steps, each building on this module: a directional separation (longer only in the direction the person walks, using the current velocity, not the future trajectory), richer metrics and scenarios, then the same scenario for an RL policy.
+**Directional separation** (same command and seeds, `--margin-mode directional`, 2026-11-30, MacBook). The fixed and speed runs were repeated after adding this mode and gave identical rows (except real compute time). CSV: `results/human_benchmark_d0.20_directional_20261130_120901.csv`.
+
+| policy | margin | success | task time (s, successful runs) | min gap (m) | runs with contact while moving | contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried | replan compute (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| stop | directional | 1/10 | 52.0 | -0.32 | 0/10 | 0.00 | 18.67 | 7.3 | 60.5 | 0 / 0 | 0.00 |
+| replan | fixed | 10/10 | 57.2 ± 9.7 | -0.20 | 2/10 | 0.02 | 1.82 | 8.2 | 25.9 | 24 / 468 | 3.31 |
+| replan | speed | 5/10 | 71.6 ± 3.8 | -0.15 | 0/10 | 0.00 | 2.88 | 10.5 | 53.0 | 28 / 928 | 6.75 |
+| replan | directional | 7/10 | 64.5 ± 6.1 | -0.22 | 0/10 | 0.00 | 3.09 | 11.9 | 41.3 | 21 / 742 | 5.00 |
+
+- For **replan**, the directional separation kept contact while moving at 0/10 (like speed) and finished more tasks than speed (7/10 vs 5/10), faster and with less waiting. It still finished fewer than the fixed margin (10/10), which touched the person in 2/10.
+- The feared failure case (the person turning back within 0.5 s, protected only by the base 0.2 m) caused **no** contact while moving in these 10 runs. That does not show it cannot happen.
+- For **stop**, directional was worse than speed (1/10 vs 2/10). A likely reason, not verified: under the arm the person walks back and forth, so the swept shape keeps pointing at the arm and the gap rarely grows enough to resume.
+- Same limits as above: 10 runs, one layout, one walking region, a person who does not avoid the robot.
+
+Planned next steps, each building on this module: more seeds and walking regions to test these differences, a small backward allowance for people who turn around, richer metrics and scenarios, then the same scenario for an RL policy.
 
 ### Comparing with reinforcement learning
 

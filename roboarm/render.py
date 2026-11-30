@@ -12,7 +12,7 @@ import pygame.gfxdraw
 
 import config as cfg
 from collision import CollisionChecker
-from human_aware import safety_margin
+from human_aware import safety_polygon
 from pick_place import Move
 
 C = cfg.COLORS
@@ -220,7 +220,7 @@ class Renderer:
             if sim.guard.policy != "none":
                 # the separation the robot tries to keep (dashed outline)
                 base = (cfg.HUMAN_MARGIN if sim.guard.policy == "replan" else cfg.STOP_DISTANCE)
-                ring = to_screen(h.inflated(safety_margin(h, t, base)).polygon(t))
+                ring = to_screen(safety_polygon(h, t, base))
                 for p0, p1 in zip(ring, np.roll(ring, -1, axis=0)):
                     dashed_line(layer, C["human_edge"] + (170,), p0, p1, 6, 2)
             outlined_capsule(layer, fill + (170,), C["human_edge"] + (220,), a, b, r)

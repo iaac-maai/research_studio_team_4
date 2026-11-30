@@ -85,8 +85,8 @@ def main(argv=None):
     parser.add_argument("--first-seed", type=int, default=1)
     parser.add_argument("--distance", type=float, default=cfg.HUMAN_MARGIN,
                         help="separation (m) used by both 'stop' (stop distance) and 'replan' (margin)")
-    parser.add_argument("--margin-mode", choices=["fixed", "speed"], default=cfg.HUMAN_MARGIN_MODE,
-                        help="fixed separation, or separation + person speed x HUMAN_REACTION_TIME")
+    parser.add_argument("--margin-mode", choices=["fixed", "speed", "directional"], default=cfg.HUMAN_MARGIN_MODE,
+                        help="fixed separation; + person speed x HUMAN_REACTION_TIME all around; or swept ahead only")
     parser.add_argument("--policies", default="none,stop,replan")
     parser.add_argument("--pattern", choices=["walk", "random"], default="random")
     parser.add_argument("--timeout", type=float, default=90.0, help="simulated seconds before a run fails")
@@ -126,8 +126,10 @@ def main(argv=None):
         w.writeheader()
         for r in rows:
             w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
-    margin_text = ("fixed" if args.margin_mode == "fixed" else
-                   f"speed: + person speed x {cfg.HUMAN_REACTION_TIME} s, max {cfg.HUMAN_MARGIN_MAX} m")
+    margin_text = {"fixed": "fixed",
+                   "speed": f"speed: + person speed x {cfg.HUMAN_REACTION_TIME} s all around, max {cfg.HUMAN_MARGIN_MAX} m",
+                   "directional": f"directional: + body swept person speed x {cfg.HUMAN_REACTION_TIME} s ahead, "
+                                  f"max {cfg.HUMAN_MARGIN_MAX} m"}[args.margin_mode]
     print(f"\nseparation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), margin {margin_text}, "
           f"pattern {args.pattern}, "
           f"timeout {args.timeout:.0f} s, check period {cfg.REPLAN_PERIOD} s, "
