@@ -45,12 +45,18 @@ Every episode or query ends in exactly one of these outcomes.
 | **no_solution** | RRT-Connect only: the planner returns no path within its iteration budget. |
 | **error** | Exception or invalid output (NaN, wrong shape). Reported, never silently dropped. |
 
-The goal tolerance (**0.05 rad per joint, TO CONFIRM**) applies to both
-methods.
+The goal tolerance (**0.05 rad per joint, proposed, TO CONFIRM**; see
+section 7) applies to both methods. Because the arm is long (up to about
+5.06 m from shoulder to tool), 0.05 rad at the shoulder can move the tool by
+up to about 0.25 m. The final tool distance to the goal is therefore
+recorded as well (`final_tcp_error_m`, section 5).
 
 **Collision rules come from the backend only.** Both methods are judged
-by the same `in_collision()` of the robot backend (the kinematic adapter
-now, the MuJoCo `RobotSim` later), as agreed in the team rules.
+by the same `in_collision()` of the robot backend, as agreed in the team
+rules. Proposed (**TO CONFIRM**): the first runs use the MuJoCo
+`RobotSim`, which passes `test_contract.py`. A kinematic (roboarm-based)
+adapter can be added later, once it exists and passes the same contract
+test (owner not decided yet).
 
 The RRT path is not judged by RRT's own checker. It is **executed through
 the same `step()`** and checked step by step, like the RL policy. A path
@@ -67,6 +73,12 @@ that RRT considers valid but that collides when executed counts as
 
 Both methods use the joint speed limit enforced by the backend's
 `step()`, so the motions they produce are comparable.
+
+Because RRT execution has no step limit and RL has, RRT results also
+report the number of executed steps and **success within the RL step
+budget** (same budget as RL), so both methods can be compared on equal
+time. Before the budget is fixed, it is checked against the length of
+RRT executions on the hardest layouts (section 7, item 2).
 
 ---
 
@@ -92,13 +104,23 @@ person), read only with `environments/layout.py: load_layout(path)`.
 
 | Split | Purpose | Layouts |
 |---|---|---|
-| **train** | PPO learns here | `easy` layout (**TO CONFIRM** with the environments person) |
+| **train** | PPO learns here | `easy` (proposed by the environments person, agreed by the RL person; **TO CONFIRM** with the team) |
 | **test, same layout** | new start/goal pairs on the training layout | same file(s) as train, evaluation seeds |
-| **test, held-out** | layouts never seen in training (**generalisation**) | **TO CONFIRM**: at least 3 layouts |
+| **test, held-out** | layouts never seen in training (**generalisation**) | `one_obstacle`, `cluttered`, `default`, `narrow_passage`, `cluttered_hard` (**TO CONFIRM** with the team) |
 
-Until `environments/` exists, the kinematic backend uses the default
-layout from `roboarm/config.py`. Results from that layout are labelled
-`layout=roboarm_default`.
+Order of difficulty, from easy to hard: `easy`, `one_obstacle`,
+`cluttered`, `default`, `narrow_passage`, `cluttered_hard`. This is the
+order measured for RRT-Connect in `environments/README.md` section 5; it
+may differ for RL. Held-out results are reported **per layout in this
+order**, not only as one average, so performance can be followed as
+difficulty rises.
+
+Limitation of this split: `easy` has no obstacles, so a policy trained
+only there never learns to avoid one, and low held-out success is
+expected. It is kept as the first baseline. A second split (train on
+`easy`, `one_obstacle`, `cluttered`; hold out `default`,
+`narrow_passage`, `cluttered_hard`) is planned and decided after the
+first results.
 
 RRT-Connect needs no training, so it is evaluated on all test layouts
 with the same tasks.
@@ -118,6 +140,9 @@ sequence of states returned by `step()`/`get_state()`, for both methods.
 | joint-space path length | `sum_t ||q_{t+1} - q_t||_2` | rad | successful episodes |
 | tool path length | `sum_t ||tcp_{t+1} - tcp_t||_2` | m | successful episodes |
 | execution time | control steps to success x 0.02 s | s (simulated) | successful episodes |
+| final tool error | `||tcp_final - tcp(q_goal)||_2` at the end of the episode | m | all episodes |
+| RRT executed steps | control steps used to execute the RRT path | steps | RRT queries with a path |
+| RRT success within RL budget | success reached within the RL step budget | % | all RRT queries |
 | inference / planning time | RL: wall-clock of policy forward passes per episode (and per step). RRT: wall-clock of planning + shortcutting per query | s (wall-clock) | all episodes |
 | generalisation gap | success rate (train layout) - success rate (held-out layouts) | percentage points | per method |
 
@@ -154,11 +179,40 @@ records:
 
 ## 7. Open decisions (TO CONFIRM)
 
-1. Goal tolerance: 0.05 rad per joint?
-2. RL step budget: 200 steps (4 s)?
-3. Which CSV layout is "easy" and which are held out (with the environments person)?
-4. Training length for the first PPO run (proposal: 200 000 steps per seed, kept short on purpose).
+Each item has a proposal from the RL person (2026-11-30). None is final
+until the team agrees.
+
+1. **Goal tolerance.** Proposal: keep 0.05 rad per joint as the success
+   rule, and also record `final_tcp_error_m`. Tighten later if the tool
+   error turns out to be large.
+2. **RL step budget.** Proposal: 200 steps (4 s) for training. At the
+   2 rad/s speed cap each joint can turn up to 8 rad in 4 s, more than its
+   full range, so a direct move always fits. Paths with detours on the hard
+   layouts may need more; this has not been measured. Before fixing the
+   budget, a short RRT-Connect execution run on the evaluation tasks
+   (with the RL person's OK) checks how many steps RRT paths take. If they
+   often exceed about 150 steps on the hard layouts, raise the budget to
+   300 steps (6 s).
+3. **Layouts.** Proposal: train on `easy`; held out `one_obstacle`,
+   `cluttered`, `default`, `narrow_passage`, `cluttered_hard`, reported per
+   layout (section 4). A second split is planned after the first results.
+4. **First PPO run.** Proposal: 200 000 steps per seed, seeds 0, 1, 2, on
+   `easy`, labelled **pipeline check, not a result**. Increase (about
+   1 000 000 steps) only if the learning curve is still rising at the end.
+5. **Backend.** Proposal: the MuJoCo `RobotSim` for the first runs
+   (results labelled `backend=mujoco`), since the kinematic adapter does
+   not exist yet and its owner is not decided.
+6. **Contract.** Proposal: `reset(layout_csv=..., seed=...)` is part of the
+   agreed interface (checked by `test_contract.py`), because the RL
+   environment needs both arguments.
 
 ## Change log
 
 - 2026-11-29: first draft.
+- 2026-11-30: proposals added to every open decision (section 7: tolerance,
+  step budget, layouts, first PPO run, plus new items 5 backend and
+  6 contract). Held-out layouts and their difficulty order filled in
+  (section 4). New metrics: `final_tcp_error_m`, RRT executed steps, RRT
+  success within the RL budget (sections 2 and 5). Removed the note about
+  `environments/` not existing yet (it is merged). Still a draft: no
+  experiment has been run.
