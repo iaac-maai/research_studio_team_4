@@ -88,6 +88,10 @@ HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
 HUMAN_SPEED_RANGE = (0.3, 1.4) # m/s for each leg of the "random" pattern (1.4 ~ brisk walk)
 HUMAN_PAUSE_RANGE = (0.5, 3.0) # s for the random stops of the "random" pattern
 HUMAN_RANDOM_LEGS = 8          # legs before the "random" pattern repeats
+HUMAN_BEHAVIOUR = "oblivious"  # "oblivious": walks into the arm if it is in the way (as before)
+                               # "yields": stops instead of stepping closer than HUMAN_YIELD_DISTANCE
+                               # to the robot, then carries on (a real worker would not walk into it)
+HUMAN_YIELD_DISTANCE = 0.3     # m between the person's body and the robot at which a "yields" person waits
 
 # How the robot reacts to the person while executing a plan (human_aware.py):
 #   "none"   ignore the person (contacts can happen)

@@ -80,6 +80,8 @@ class Simulation:
         self.planning_what = ""
         self.human_contact_time = 0.0   # seconds the arm has been touching the person
         self.human_moving_contact_time = 0.0   # ... of which the arm was moving (the unsafe case)
+        self.human_wait_time = 0.0      # seconds a "yields" person waited for the robot
+        self.mutual_wait_time = 0.0     # ... while the arm was also holding for the person (possible deadlock)
         self.guard = HumanGuard(cfg.HUMAN_POLICY, np.random.default_rng(seed))
         if cfg.HUMAN_ENABLED:
             self.env.humans.append(default_human())
@@ -132,6 +134,8 @@ class Simulation:
         self.env.time = 0.0
         self.human_contact_time = 0.0
         self.human_moving_contact_time = 0.0
+        self.human_wait_time = 0.0
+        self.mutual_wait_time = 0.0
         self.set_status(f"A person is walking near station B. Reaction: {self.guard.policy} (M to change); "
                         "a red person means contact.", "warn")
 
@@ -164,7 +168,29 @@ class Simulation:
         self.visual = build_visual(self.robot, self.plan)
 
     def _advance_time(self, dt):
-        """The person keeps walking whatever the robot is doing (even when paused)."""
+        """The person keeps walking whatever the robot is doing (even when paused).
+
+        A "yields" person (Human.yields) checks the step they are about to take:
+        if it would bring them closer than HUMAN_YIELD_DISTANCE to the robot AND
+        closer than they are now, they wait on the spot for this frame instead
+        (their trajectory is paused, see Human.delay). They never step back: a
+        person standing still does not run away from an approaching arm.
+        """
+        if dt > 0:
+            for h in self.env.humans:
+                h.waiting = False
+                if not h.yields:
+                    continue
+                sa, sb, radii = self.robot.collision_parts(self.q[None], self.finger, self.held)
+                now = h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time)
+                ahead = h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time + dt)
+                if ahead < cfg.HUMAN_YIELD_DISTANCE and ahead < now - 1e-9:
+                    h.delay += dt
+                    h.waiting = True
+            if any(h.waiting for h in self.env.humans):
+                self.human_wait_time += dt
+                if self.guard.holding:
+                    self.mutual_wait_time += dt
         self.env.time += dt
 
     def human_clearance(self):
