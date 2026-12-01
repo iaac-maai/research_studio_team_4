@@ -123,6 +123,14 @@ HUMAN_MARGIN_MODE = "fixed"
 HUMAN_REACTION_TIME = 0.5      # s: the robot looks at the person every REPLAN_PERIOD = 0.5 s
 HUMAN_MARGIN_MAX = 1.0         # m: upper limit of the speed-dependent separation
 
+# Prediction of the person's motion (prediction.py). ASSUMPTIONS until checked with a real sensor.
+PREDICTION_SENSOR_RATE = 10.0    # Hz: how often the (simulated) sensor reports the person's position
+PREDICTION_SENSOR_NOISE = 0.03   # m: standard deviation of each reported position
+PREDICTION_WINDOW = 0.5          # s of past observations for the constant-velocity fit
+PREDICTION_KALMAN_HISTORY = 3.0  # s of past observations the Kalman filter runs over
+PREDICTION_MAX_ACCEL = 1.0       # m/s^2: how fast the person may change speed (uncertainty growth)
+PREDICTION_SIGMAS = 2.0          # occupancy = mean +- this many sigmas (about 95 % if errors were Gaussian)
+
 # --------------------------------------------------------------------------- #
 # Motion planning
 # --------------------------------------------------------------------------- #
