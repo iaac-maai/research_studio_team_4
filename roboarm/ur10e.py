@@ -151,8 +151,29 @@ def path_to_ur(path2d, wrist3=0.0, max_step=None):
     for k, kind, value in singularity_warnings(ur):
         unit = "m" if kind == "shoulder" else ""
         warnings.append(f"waypoint {k}: near the {kind} singularity ({kind} measure {value:.3f}{unit})")
+    # The elbow passing through 0 (or 180) deg BETWEEN two waypoints means the arm stretches
+    # out straight and flips to the other elbow posture: a large sweeping motion. moveJ can
+    # do it (no Cartesian control), but it is worth knowing before running on hardware.
+    s_elbow = np.sin(ur[:, 2])
+    for k in np.nonzero(s_elbow[:-1] * s_elbow[1:] < 0)[0]:
+        warnings.append(f"waypoints {k}->{k + 1}: the elbow flips through the straight-arm singularity "
+                        f"({np.degrees(ur[k, 2]):.0f} -> {np.degrees(ur[k + 1, 2]):.0f} deg)")
     if max_step is not None and len(ur) > 1:
         steps = np.abs(np.diff(ur, axis=0))
         for k, j in np.argwhere(steps > max_step):
             warnings.append(f"waypoints {k}->{k + 1}: {JOINT_NAMES[j]} jumps {np.degrees(steps[k, j]):.1f} deg")
     return ur, warnings
+
+
+def estimated_duration(path, speed, acceleration):
+    """Rough time (s) for one moveJ per waypoint: each move is limited by its
+    largest joint change, with a trapezoidal speed profile."""
+    total = 0.0
+    for a, b in zip(path[:-1], path[1:]):
+        d = float(np.max(np.abs(b - a)))
+        t_acc = speed / acceleration
+        if d < speed * t_acc:                       # never reaches full speed
+            total += 2 * np.sqrt(d / acceleration)
+        else:
+            total += d / speed + t_acc
+    return total

@@ -75,3 +75,19 @@ def test_named_measures_explain_small_jacobian():
 def test_safe_pose_has_no_warnings():
     _, warnings = ur10e.path_to_ur([[1.6, -1.7, -1.4]])                   # the profile's home pose
     assert warnings == []
+
+
+def test_elbow_flip_between_waypoints_warned():
+    """Neither waypoint is near the singularity, but the elbow crosses 0 between them."""
+    _, warnings = ur10e.path_to_ur([[1.0, 1.2, -1.0], [1.0, -1.2, -1.0]])
+    assert any("elbow flips" in w for w in warnings)
+    _, warnings = ur10e.path_to_ur([[1.0, 1.2, -1.0], [1.0, 0.8, -1.0]])
+    assert not any("elbow flips" in w for w in warnings)
+
+
+def test_estimated_duration_trapezoid():
+    path = np.array([[0.0] * 6, [1.0] + [0.0] * 5])
+    # 1 rad at 0.1 rad/s with 0.2 rad/s^2: 1/0.1 + 0.1/0.2 = 10.5 s
+    assert ur10e.estimated_duration(path, 0.1, 0.2) == pytest.approx(10.5)
+    short = np.array([[0.0] * 6, [0.01] + [0.0] * 5])          # never reaches full speed
+    assert ur10e.estimated_duration(short, 0.1, 0.2) == pytest.approx(2 * np.sqrt(0.01 / 0.2))
