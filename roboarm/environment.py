@@ -77,7 +77,8 @@ class Environment:
             Obstacle("Right wall", rect_points(x1 - 0.12, -2.0, x1 + 2, cfg.CEILING_Y + 3), "boundary", False),
             # The robot's mount. Link 1 is bolted onto it, so the collision
             # checker ignores the pedestal for link 1 only (see collision.py).
-            Obstacle("Pedestal", rect_points(-0.38, 0.0, 0.38, cfg.ROBOT_BASE[1] - 0.05), "pedestal", False),
+            Obstacle("Pedestal", rect_points(-cfg.PEDESTAL_HALF_WIDTH, 0.0, cfg.PEDESTAL_HALF_WIDTH,
+                                             cfg.ROBOT_BASE[1] - 0.05), "pedestal", False),
         ]
         stations = {}
         for name, s in cfg.STATIONS.items():
