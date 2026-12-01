@@ -44,9 +44,15 @@ class HeldObject:
 
 class PlanarArm:
     def __init__(self, base=cfg.ROBOT_BASE, link_lengths=cfg.LINK_LENGTHS,
-                 link_radii=cfg.LINK_RADII, joint_limits_deg=cfg.JOINT_LIMITS_DEG):
+                 link_radii=cfg.LINK_RADII, joint_limits_deg=cfg.JOINT_LIMITS_DEG,
+                 wrist_offset=cfg.WRIST_OFFSET):
+        """wrist_offset: sideways step (m) at the end of the last link, along the
+        link's normal n, so the flange is at  last joint + L_last * u + wrist_offset * n.
+        0 (default) = a straight last link. Real arms such as the UR10e have this
+        "dog-leg" wrist; the gripper still points along u (see config.WRIST_OFFSET)."""
         self.base = np.asarray(base, float)
         self.lengths = np.asarray(link_lengths, float)
+        self.wrist_offset = float(wrist_offset)
         self.radii = np.asarray(link_radii, float)
         limits = np.radians(np.asarray(joint_limits_deg, float))
         if not (len(self.lengths) == len(self.radii) == len(limits)):
@@ -100,6 +106,9 @@ class PlanarArm:
         pts = np.empty((Q.shape[0], self.n_joints + 1, 2))
         pts[:, 0] = self.base
         pts[:, 1:] = self.base + np.cumsum(steps, axis=1)
+        if self.wrist_offset:
+            last = theta[:, -1]
+            pts[:, -1] += self.wrist_offset * np.stack([-np.sin(last), np.cos(last)], axis=-1)
         return pts[0] if single else pts
 
     def tool_frame(self, q):
@@ -198,7 +207,9 @@ class PlanarArm:
         tool = np.hypot(self.finger_length, finger_offset)
         if held is not None:
             tool = max(tool, self.tcp_offset + np.linalg.norm(held.rel_pos) + np.hypot(*held.half_size))
-        return np.cumsum(self.lengths[::-1])[::-1] + tool
+        lengths = self.lengths.copy()
+        lengths[-1] = np.hypot(lengths[-1], self.wrist_offset)     # last joint -> flange
+        return np.cumsum(lengths[::-1])[::-1] + tool
 
     # ------------------------------------------------------ inverse kinematics
     def jacobian(self, q):
