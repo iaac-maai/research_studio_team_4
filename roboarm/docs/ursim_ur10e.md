@@ -118,5 +118,7 @@ Before any test on the lab robot, with the lab supervisor:
 
 - **The arm is planar:** only shoulder, elbow and wrist 1 move. Base and wrist 2 are fixed (0° and +90°).
 - **Collision model:** capsules, approximated around the "dog-leg" wrist, about 4 cm short of the full wrist housing.
-- **The paths are not smooth:** RRT-Connect plus shortcutting. The current task flips the elbow twice, which makes large motions.
+- **The paths are not smooth:** RRT-Connect plus shortcutting.
+- **One elbow posture, both benches on one side:** with the base fixed, a bench on each side of the robot forced the arm to straighten and flip its elbow twice per task (a large sweeping motion; UR elbow about +33° → −105° → +77°). The profile now puts both benches on the same side (A at x = 0.5 m, B at x = 0.9 m) and limits the 2D elbow to −160…−5° (UR elbow +5…+160°, the home posture). Seeds 0–9 then plan with no elbow-flip warning, and the largest joint travel drops from 435° to 138° (checked 2026-12-01). Reaching the other side would need the base joint to turn, which the planar model does not do.
+- **The person's walking region** (x 0.35–1.5 m) now covers both benches, not only B.
 - **Joint limits:** ±360° is a statement for the whole UR e-Series family on the UR website. That website no longer lists the UR10e by name.

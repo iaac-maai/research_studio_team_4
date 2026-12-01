@@ -57,7 +57,11 @@ UR10E = {
     "LINK_LENGTHS": [abs(UR10E_DH["a"][1]), abs(UR10E_DH["a"][2]), UR10E_DH["d"][5]],
     "WRIST_OFFSET": -UR10E_DH["d"][4],         # sign: see ur10e.py (checked against the DH model in tests)
     "LINK_RADII": [0.075, 0.065, 0.09],        # ASSUMPTION: housings ~0.15 m wide; the last one covers the wrist dog-leg
-    "JOINT_LIMITS_DEG": [(-30.0, 210.0), (-160.0, 160.0), (-180.0, 180.0)],   # 2D range used for planning (UR allows +-360)
+    # 2D range used for planning (UR allows +-360). The elbow is kept on ONE side
+    # (2D -160..-5 deg = UR elbow +5..+160 deg, the home posture): the planner can
+    # never pick the mirrored posture, so the arm never stretches straight and
+    # flips its elbow between stations (a large sweeping motion on the real robot).
+    "JOINT_LIMITS_DEG": [(-30.0, 210.0), (-160.0, -5.0), (-180.0, 180.0)],
     "HOME_CONFIG_DEG": [90.0, -100.0, -80.0],  # arm up, forearm folded forward, tool down
     "LINK_LENGTH_SLIDER_RANGE": (0.3, 0.8),
     "PEDESTAL_HALF_WIDTH": 0.15,               # ASSUMPTION: stand 0.30 m wide
@@ -69,12 +73,15 @@ UR10E = {
     "PALM_RADIUS": 0.03,
     "FINGER_OPEN": 0.085,
     "FINGER_CLEARANCE": 0.005,
-    # --- task (ASSUMPTION: two benches either side of the robot, tops at mount height)
+    # --- task (ASSUMPTION: two benches on the SAME side of the robot, tops at mount height:
+    #     A = pick, close to the robot (e.g. the board stack); B = place, further out (e.g. the wall).
+    #     With one bench on each side the planar arm (base joint fixed) must mirror its elbow
+    #     posture to reach the far side, and the one-sided posture hits bench A there.)
     "OBJECT_SIZE": (0.12, 0.12),
     "OBJECT_REST_GAP": 0.01,
     "STATIONS": {
-        "A": {"x": -0.75, "table": (-1.0, -0.5), "top": 0.75},
-        "B": {"x": 0.75, "table": (0.5, 1.0), "top": 0.75},
+        "A": {"x": 0.5, "table": (0.35, 0.65), "top": 0.75},
+        "B": {"x": 0.9, "table": (0.75, 1.05), "top": 0.75},
     },
     "APPROACH_HEIGHT": 0.12,
     "CARTESIAN_STEP": 0.01,
@@ -82,7 +89,8 @@ UR10E = {
     "COLLISION_STEP": 0.01,
     "PLANNING_MARGIN": 0.02,
     "SAFETY_MARGIN": 0.005,
-    # --- the person: same size and speeds; only the walking region moves next to station B
+    # --- the person: same size and speeds; only the walking region moves next to the stations
+    #     (it now covers both benches; see docs/ursim_ur10e.md, Known limits)
     "HUMAN_REGION": (0.35, 1.5),
 }
 

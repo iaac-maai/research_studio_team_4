@@ -47,3 +47,12 @@ def test_other_profile_refused():
     res = run(profile="default")
     assert res.returncode != 0
     assert "UR10e profile" in res.stderr
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_task_keeps_one_elbow_posture(seed):
+    """Stations on one side + one-sided elbow limit: the planned task never flips the elbow."""
+    res = run("--seed", str(seed))
+    assert res.returncode == 0, res.stderr
+    assert "waypoints in total" in res.stdout
+    assert "elbow flips" not in res.stdout
