@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 import config as cfg
-from geometry import ensure_ccw, point_in_convex_polygon, rect_points
+from geometry import circle_points, ensure_ccw, point_in_convex_polygon, rect_points
 
 
 @dataclass
@@ -67,10 +67,11 @@ class Environment:
         self.place_object_at("A")
 
     # ------------------------------------------------------------- creation
-    @classmethod
-    def default(cls):
+    @staticmethod
+    def _fixed_obstacles():
+        """Floor, ceiling, side walls and the robot's pedestal (in every layout)."""
         x0, x1 = cfg.VIEW_X_RANGE
-        obstacles = [
+        return [
             Obstacle("Floor", rect_points(x0 - 2, -2.0, x1 + 2, 0.0), "boundary", False),
             Obstacle("Ceiling", rect_points(x0 - 2, cfg.CEILING_Y, x1 + 2, cfg.CEILING_Y + 3), "boundary", False),
             Obstacle("Left wall", rect_points(x0 - 2, -2.0, x0 + 0.12, cfg.CEILING_Y + 3), "boundary", False),
@@ -79,6 +80,10 @@ class Environment:
             # checker ignores the pedestal for link 1 only (see collision.py).
             Obstacle("Pedestal", rect_points(-0.38, 0.0, 0.38, cfg.ROBOT_BASE[1] - 0.05), "pedestal", False),
         ]
+
+    @classmethod
+    def default(cls):
+        obstacles = cls._fixed_obstacles()
         stations = {}
         for name, s in cfg.STATIONS.items():
             stations[name] = Station(name, s["x"], tuple(s["table"]), s["top"])
@@ -88,6 +93,48 @@ class Environment:
             pts = rect_points(*spec["rect"]) if "rect" in spec else np.array(spec["poly"], float)
             obstacles.append(Obstacle(spec["name"], pts, spec.get("kind", "free"), True))
         return cls(obstacles, stations)
+
+    @classmethod
+    def from_layout(cls, rows):
+        """Environment from a team layout: the rows returned by
+        roboarm_mujoco.environments.layout.load_layout(path) (dicts with name,
+        type, shape, x, y, width, height; metres, x / y = centre).
+
+        * "Table A" / "Table B" -> stations A / B (pick at the box's x on A,
+          place at the centre of B), tables from the floor to their top.
+        * "obstacle" rows -> obstacles; a circle becomes a 24-sided polygon
+          drawn around it (slightly larger, never smaller).
+        * the "box" row gives the object size. As in default(), the object
+          starts OBJECT_REST_GAP (2 cm) above Table A, not touching it.
+        Floor, ceiling, side walls and pedestal are added as in default().
+        """
+        rows = list(rows)
+        tables = {r["name"]: r for r in rows if r["type"] == "table"}
+        boxes = [r for r in rows if r["type"] == "box"]
+        if set(tables) != {"Table A", "Table B"} or len(boxes) != 1:
+            raise ValueError("a layout needs 'Table A', 'Table B' and exactly one box row")
+        box = boxes[0]
+        if abs(box["width"] - cfg.OBJECT_SIZE[0]) > 1e-9:
+            # robot.py sizes the closed gripper from config.OBJECT_SIZE
+            raise ValueError(f"box width {box['width']} m differs from config.OBJECT_SIZE {cfg.OBJECT_SIZE[0]} m")
+
+        def bounds(r):
+            return r["x"] - r["width"] / 2, r["y"] - r["height"] / 2, r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+
+        obstacles, stations = cls._fixed_obstacles(), {}
+        for name, x in (("A", box["x"]), ("B", tables["Table B"]["x"])):
+            x0, _, x1, top = bounds(tables[f"Table {name}"])
+            stations[name] = Station(name, float(x), (x0, x1), top)
+            obstacles.append(Obstacle(f"Table {name}", rect_points(x0, 0.0, x1, top), "table", False))
+        for r in rows:
+            if r["type"] != "obstacle":
+                continue
+            if r["shape"] == "circle":
+                pts = circle_points(r["x"], r["y"], r["width"] / 2)
+            else:
+                pts = rect_points(*bounds(r))
+            obstacles.append(Obstacle(r["name"], pts, "free", True))
+        return cls(obstacles, stations, object_size=(box["width"], box["height"]))
 
     def copy(self):
         return copy.deepcopy(self)

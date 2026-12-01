@@ -35,10 +35,12 @@ from robot import HeldObject, PlanarArm, wrap_angle
 
 
 class Simulation:
-    def __init__(self, seed=cfg.RANDOM_SEED, backend=None):
+    def __init__(self, seed=cfg.RANDOM_SEED, backend=None, env=None):
+        """env: an Environment to use instead of Environment.default() (copied),
+        e.g. Environment.from_layout(rows) for a team layout CSV."""
         self.backend = backend or cfg.PLANNER_BACKEND
         self.robot = PlanarArm()
-        self.env = Environment.default()
+        self.env = env.copy() if env is not None else Environment.default()
         self.home = np.radians(cfg.HOME_CONFIG_DEG[:self.robot.n_joints])
         self.q = self.home.copy()
         self.held = None
