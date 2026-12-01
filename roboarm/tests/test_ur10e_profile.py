@@ -116,3 +116,22 @@ def test_ur10e_scene_is_usable():
     assert lines["plan"] == "ready"
     assert lines["person"] == "1.8 0.25 1.4"        # a real worker: not rescaled
     assert lines["margins"] == "0.2 0.2 0.5"        # separations depend on the person, not the arm
+
+
+def test_planned_task_converts_to_ur10e():
+    """A whole planned pick-and-place converts to UR joint paths within the joint limits."""
+    out = run_with_profile("""
+        import ur10e
+        from pick_place import Move
+        from simulation import Simulation
+        sim = Simulation(seed=0)
+        sim.request_plan(); sim._worker.join(); sim.update(0.0)
+        n = 0
+        for step in sim.plan.steps:
+            if isinstance(step, Move):
+                ur, _ = ur10e.path_to_ur(step.path)       # raises if a joint limit is broken
+                assert ur.shape[1] == 6
+                n += len(ur)
+        print(n)
+    """)
+    assert int(out) > 10

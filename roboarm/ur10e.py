@@ -55,3 +55,104 @@ def to_plane(point):
     """A point in the robot's base frame (x, y, z) -> (x, y) of the 2D model."""
     x, _, z = np.asarray(point, float)[:3]
     return np.array([-x, z + UR10E_MOUNT_HEIGHT])
+
+
+# --------------------------------------------------------------------------- #
+# Joint limits. Universal Robots' e-Series page (universal-robots.com/products/
+# e-series/, read 2026-12-01) states "+-360 deg working range for all 6 joints"
+# and "+-180 deg/s max joint speed" for most joints, as FAMILY statements: the
+# current site no longer lists the UR10e by name. Treat them as upper bounds and
+# check the lab robot's own safety configuration in PolyScope, which can be stricter.
+# --------------------------------------------------------------------------- #
+JOINT_LIMITS = np.radians([(-360.0, 360.0)] * 6)
+JOINT_NAMES = ("base", "shoulder", "elbow", "wrist 1", "wrist 2", "wrist 3")
+
+# Singularity warnings (found numerically in tests/test_ur10e_convert.py):
+ELBOW_THRESHOLD = 0.15      # |sin(elbow)| below this: arm almost fully stretched or folded
+SHOULDER_THRESHOLD = 0.10   # m: wrist-2 point this close to the base axis (in the arm's plane)
+WRIST_THRESHOLD = 0.15      # |sin(wrist 2)| below this (not reached while wrist 2 stays at 90 deg)
+
+
+def planar_to_ur(q2d, wrist3=0.0):
+    """Planar angles (shoulder, elbow, wrist 1 of the 2D model; (3,) or (K, 3), rad)
+    -> UR10e joint angles ((6,) or (K, 6), rad): base and wrist 2 fixed, wrist 3 = `wrist3`."""
+    q2d = np.asarray(q2d, float)
+    single = q2d.ndim == 1
+    Q = np.atleast_2d(q2d)
+    if Q.shape[1] != 3:
+        raise ValueError("planar configurations need 3 joint angles")
+    out = np.empty((Q.shape[0], 6))
+    out[:, 0] = BASE_ANGLE
+    out[:, 1:4] = -Q
+    out[:, 4] = WRIST2_ANGLE
+    out[:, 5] = wrist3
+    return out[0] if single else out
+
+
+def jacobian(q):
+    """6 x 6 geometric Jacobian (linear velocity of the flange; angular velocity)."""
+    frames = dh_frames(q)
+    p = frames[-1][:3, 3]
+    J = np.zeros((6, 6))
+    for i in range(6):
+        z, o = frames[i][:3, 2], frames[i][:3, 3]
+        J[:3, i] = np.cross(z, p - o)
+        J[3:, i] = z
+    return J
+
+
+def singularity_measures(q):
+    """How far one UR configuration is from each singularity (larger = safer)."""
+    frames = dh_frames(q)
+    # Shoulder: horizontal distance from the base axis to the wrist-2 point, minus the
+    # constant sideways offset d4 (Pythagoras). 0 = the wrist is right above/below the base.
+    r = np.hypot(*frames[5][:2, 3])
+    shoulder = float(np.sqrt(max(r ** 2 - D[3] ** 2, 0.0)))
+    return {"elbow": float(abs(np.sin(q[2]))),
+            "shoulder": shoulder,
+            "wrist": float(abs(np.sin(q[4]))),
+            "sigma_min": float(np.linalg.svd(jacobian(q), compute_uv=False)[-1])}
+
+
+def singularity_warnings(path):
+    """List of (waypoint index, singularity kind, measure) for waypoints of a UR
+    joint path (K, 6) that come close to a singularity."""
+    thresholds = {"elbow": ELBOW_THRESHOLD, "shoulder": SHOULDER_THRESHOLD, "wrist": WRIST_THRESHOLD}
+    found = []
+    for k, q in enumerate(np.atleast_2d(path)):
+        m = singularity_measures(q)
+        found += [(k, kind, m[kind]) for kind, limit in thresholds.items() if m[kind] < limit]
+    return found
+
+
+def check_limits(path):
+    """Raise ValueError if any waypoint of a UR joint path (K, 6) is outside JOINT_LIMITS."""
+    Q = np.atleast_2d(np.asarray(path, float))
+    bad = (Q < JOINT_LIMITS[:, 0] - 1e-9) | (Q > JOINT_LIMITS[:, 1] + 1e-9)
+    if bad.any():
+        k, j = map(int, np.argwhere(bad)[0])
+        raise ValueError(f"waypoint {k}: {JOINT_NAMES[j]} = {np.degrees(Q[k, j]):.1f} deg is outside "
+                         f"{np.degrees(JOINT_LIMITS[j]).round(0).tolist()} deg")
+
+
+def path_to_ur(path2d, wrist3=0.0, max_step=None):
+    """Convert a planned 2D joint path (K, 3) into a UR10e joint path (K, 6).
+
+    Checks the UR joint limits (raises ValueError) and returns (ur_path, warnings),
+    where warnings is a list of plain-language strings for waypoints near a
+    singularity. With `max_step` (rad) it also reports consecutive waypoints
+    further apart than that on any joint. Off by default: the planner checks each
+    segment as a straight line in joint space, which is exactly what moveJ
+    executes between two waypoints, so long segments are expected and safe.
+    """
+    ur = planar_to_ur(np.atleast_2d(np.asarray(path2d, float)), wrist3)
+    check_limits(ur)
+    warnings = []
+    for k, kind, value in singularity_warnings(ur):
+        unit = "m" if kind == "shoulder" else ""
+        warnings.append(f"waypoint {k}: near the {kind} singularity ({kind} measure {value:.3f}{unit})")
+    if max_step is not None and len(ur) > 1:
+        steps = np.abs(np.diff(ur, axis=0))
+        for k, j in np.argwhere(steps > max_step):
+            warnings.append(f"waypoints {k}->{k + 1}: {JOINT_NAMES[j]} jumps {np.degrees(steps[k, j]):.1f} deg")
+    return ur, warnings
