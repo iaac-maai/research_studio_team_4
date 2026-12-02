@@ -83,6 +83,11 @@ def test_collision(env):
     assert total < -arm_env.COLLISION_COST / 2
 
 
+def test_goal_is_seen_clearly(env):
+    obs, _ = env.reset(options=near_home(env, [0.05, -0.25, 0.8]))
+    np.testing.assert_allclose(obs[3:6], [0.1, -0.5, 1.0], atol=1e-6)      # 0.8 rad is capped
+
+
 def test_speed_is_limited(env):
     env.reset(options=near_home(env, [0.5, 0.5, 0.5]))
     obs, *_ = env.step([50.0, -50.0, 0.0])

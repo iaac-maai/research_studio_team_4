@@ -6,6 +6,8 @@ The arm starts at a random collision-free pose and must reach another one
 Observation (12 numbers, scaled to about -1..1)
     joint angles (3), angles left to the goal (3), joint speeds (3),
     tool position (2), time left (1)
+    "Angles left" are divided by GOAL_SCALE and capped at -1..1, so that small
+    distances near the goal are easy to see (changed 2026-12-02, PROTOCOL.md).
     It does not see obstacles: a policy cannot learn to avoid them in general.
 Action (3 numbers, -1..1)
     How far to turn each joint in this step: 1 = 0.04 rad (2 rad/s). The target
@@ -40,6 +42,7 @@ PROGRESS = 1.0
 STEP_COST = 0.01
 SUCCESS_REWARD = 10.0
 COLLISION_COST = 10.0
+GOAL_SCALE = 0.5          # rad: an angle left of this size or more is seen as 1
 TCP_SCALE = 5.0           # m, about the arm's reach
 EASY = Path(__file__).resolve().parent.parent / "environments" / "easy.csv"
 
@@ -92,7 +95,7 @@ class ReachEnv(gym.Env):
         middle, half = (b.upper + b.lower) / 2, (b.upper - b.lower) / 2
         return np.concatenate([
             (self._q - middle) / half,
-            (self.q_goal - self._q) / (2 * half),
+            np.clip((self.q_goal - self._q) / GOAL_SCALE, -1.0, 1.0),
             self._speed / S.MAX_JOINT_SPEED,
             state["tcp"] / TCP_SCALE,
             [1.0 - self._steps / MAX_STEPS],

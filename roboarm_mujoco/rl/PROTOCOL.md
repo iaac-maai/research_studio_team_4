@@ -216,3 +216,16 @@ until the team agrees.
   success within the RL budget (sections 2 and 5). Removed the note about
   `environments/` not existing yet (it is merged). Still a draft: no
   experiment has been run.
+- 2026-12-02: first PPO pipeline check, **not a result**: `easy`, seed 0,
+  200 704 steps, 230 s, kinematic backend, folder
+  `ppo_pipeline_check_easy_seed0_20261202_121532`. Evaluation seeds
+  1000-1099: PPO success 2/100, collision 1/100, timeout 97/100; going
+  straight to the goal (no learning) 95/100, collision 5/100. Its
+  `config.json` says `uncommitted_changes: false`, which is wrong:
+  `train_ppo.py` was not committed yet. The check is fixed.
+- 2026-12-02: observation changed after that run. On other tasks
+  (seeds 5000-5099) its policy stopped about 0.44 rad (median) from the goal.
+  Possible cause, not proven: the angles left to the goal were divided by the joint
+  range (about 3 to 5 rad), so small distances were hard to see. They are now divided by
+  0.5 rad and capped at -1..1 (`GOAL_SCALE`). Models from before this change
+  must not be used with the new environment.
