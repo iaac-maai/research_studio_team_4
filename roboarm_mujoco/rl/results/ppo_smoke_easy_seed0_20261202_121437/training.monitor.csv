@@ -1,0 +1,13 @@
+#{"t_start": 1796210077.4608316, "env_id": "None"}
+r,l,t,outcome,is_success,steps
+-1.850349,200,1.776342,timeout,False,200
+-1.851725,200,1.918676,timeout,False,200
+-1.792042,200,2.062517,timeout,False,200
+-1.699449,200,2.208611,timeout,False,200
+-2.653314,200,2.342021,timeout,False,200
+-1.796211,200,2.476694,timeout,False,200
+-2.294368,200,2.610985,timeout,False,200
+-1.279991,200,2.757677,timeout,False,200
+-1.512403,200,2.894712,timeout,False,200
+-1.495782,200,3.037322,timeout,False,200
+-10.541771,21,3.056322,collision,False,21
