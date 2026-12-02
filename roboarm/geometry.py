@@ -105,6 +105,14 @@ def convex_hull(points):
     return np.array(half(pts) + half(pts[::-1]))
 
 
+def circle_points(cx, cy, radius, sides=24):
+    """Regular polygon drawn AROUND a circle (counter-clockwise): its edges touch
+    the circle, so the polygon always contains it (a conservative obstacle)."""
+    r = radius / np.cos(np.pi / sides)
+    a = np.linspace(0.0, 2 * np.pi, sides, endpoint=False)
+    return np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)])
+
+
 def rect_points(x0, y0, x1, y1):
     """Counter-clockwise rectangle corners."""
     x0, x1 = min(x0, x1), max(x0, x1)

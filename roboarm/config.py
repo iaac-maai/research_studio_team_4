@@ -23,6 +23,8 @@ VIEW_Y_BOTTOM = -0.45        # world y shown at the bottom edge of the view
 ROBOT_BASE = (0.0, 0.45)                 # shoulder joint position
 LINK_LENGTHS = [2.1, 1.8, 0.9]           # one entry per link
 LINK_RADII = [0.12, 0.10, 0.075]         # links are "capsules" (thick segments)
+WRIST_OFFSET = 0.0                       # sideways step at the end of the last link (0 = straight; UR10e: see profiles.py)
+PEDESTAL_HALF_WIDTH = 0.38               # robot mount: x from -w to +w, floor to ROBOT_BASE[1] - 0.05
 # Joint 1 is measured from the +x axis; every other joint relative to the previous link.
 JOINT_LIMITS_DEG = [(0.0, 180.0), (-150.0, 150.0), (-150.0, 150.0)]
 HOME_CONFIG_DEG = [95.0, -55.0, -125.0]  # "parked" pose; must be collision-free
@@ -88,6 +90,10 @@ HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
 HUMAN_SPEED_RANGE = (0.3, 1.4) # m/s for each leg of the "random" pattern (1.4 ~ brisk walk)
 HUMAN_PAUSE_RANGE = (0.5, 3.0) # s for the random stops of the "random" pattern
 HUMAN_RANDOM_LEGS = 8          # legs before the "random" pattern repeats
+HUMAN_BEHAVIOUR = "oblivious"  # "oblivious": walks into the arm if it is in the way (as before)
+                               # "yields": stops instead of stepping closer than HUMAN_YIELD_DISTANCE
+                               # to the robot, then carries on (a real worker would not walk into it)
+HUMAN_YIELD_DISTANCE = 0.3     # m between the person's body and the robot at which a "yields" person waits
 
 # How the robot reacts to the person while executing a plan (human_aware.py):
 #   "none"   ignore the person (contacts can happen)
@@ -205,3 +211,14 @@ COLORS = {
     "error": (240, 90, 90),
     "text": (40, 40, 48),
 }
+
+# --------------------------------------------------------------------------- #
+# Profile: another robot / scene, chosen with the ROBOARM_PROFILE environment
+# variable before the simulator starts (see profiles.py). Default: unchanged.
+# --------------------------------------------------------------------------- #
+import os as _os  # noqa: E402
+
+import profiles as _profiles  # noqa: E402
+
+PROFILE = "default"
+_profiles.apply(globals(), _os.environ.get("ROBOARM_PROFILE", "default"))

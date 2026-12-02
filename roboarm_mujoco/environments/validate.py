@@ -37,24 +37,14 @@ import math
 import sys
 from pathlib import Path
 
-try:
-    from roboarm_mujoco import paths  # noqa: F401  (puts roboarm/ on sys.path)
-except ImportError:
-    # TODO: remove this fallback once roboarm_mujoco/paths.py (robot person)
-    # is merged into main. Same effect as paths.py: make roboarm/ importable.
-    _roboarm = str(Path(__file__).resolve().parents[2] / "roboarm")
-    if _roboarm not in sys.path:
-        sys.path.insert(0, _roboarm)
+from roboarm_mujoco import paths  # noqa: F401  (puts roboarm/ on sys.path; run from the repo root)
 import config as rcfg  # noqa: E402  (roboarm/config.py)
 import numpy as np  # noqa: E402
 from collision import CollisionChecker  # noqa: E402  (roboarm/collision.py)
 from geometry import rect_points  # noqa: E402  (roboarm/geometry.py)
 from robot import PlanarArm  # noqa: E402  (roboarm/robot.py)
 
-try:
-    from roboarm_mujoco.environments.layout import load_layout
-except ImportError:  # run as a plain script: python validate.py
-    from layout import load_layout
+from roboarm_mujoco.environments.layout import load_layout  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
