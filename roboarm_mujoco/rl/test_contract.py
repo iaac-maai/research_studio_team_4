@@ -6,7 +6,7 @@ Owner: RL person. Run from the repository root:
 
 The agreed interface (team rules, roboarm_mujoco/README.md section 4):
 
-    reset(layout_csv=None, seed=None) -> state
+    reset(layout_csv=None, seed=None, q_start=None) -> state   (q_start None = home pose)
     step(joint_targets)               -> state   absolute joint angles (rad), shape (3,), 0.02 s
     set_gripper(closed)
     get_state()                       -> dict with exactly the keys below
@@ -16,12 +16,13 @@ The keys are written out here on purpose rather than imported from
 robot_api.py: this file IS the contract, so a backend cannot change it by
 changing its own constant.
 
-reset(layout_csv=..., seed=...) is checked too. The RL environment needs
-both arguments. This is a proposal to confirm with the team.
+q_start must raise ValueError if it is outside the joint limits or in
+collision. RobotSim does not have q_start yet (needs the robot person's OK),
+so those tests are skipped for it until it does.
 
-Backends: the MuJoCo RobotSim now. The kinematic (roboarm-based) adapter
-is listed but skipped until someone builds it (owner not decided yet).
+Backends: the MuJoCo RobotSim and the kinematic KinematicSim.
 """
+import inspect
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,7 @@ from roboarm_mujoco.environments.layout import load_layout
 # ------------------------------------------------------------ the contract
 STATE_KEYS = {"q", "tcp", "box_pos", "box_angle", "gripper_closed", "holding"}
 ARRAY_SHAPES = {"q": (3,), "tcp": (2,), "box_pos": (2,)}
+BOX_Y_TOLERANCE = 0.02      # m, = OBJECT_REST_GAP in roboarm/config.py
 METHODS = ("reset", "step", "set_gripper", "get_state", "in_collision")
 
 LAYOUT_DIR = Path(__file__).resolve().parent.parent / "environments"
@@ -44,10 +46,14 @@ def make_mujoco():
     return RobotSim()
 
 
+def make_kinematic():
+    from roboarm_mujoco.rl.kinematic_backend import KinematicSim
+    return KinematicSim()
+
+
 BACKENDS = [
     pytest.param(make_mujoco, id="mujoco"),
-    pytest.param(None, id="kinematic",
-                 marks=pytest.mark.skip(reason="kinematic adapter not built yet (owner to be decided by the team)")),
+    pytest.param(make_kinematic, id="kinematic"),
 ]
 
 
@@ -158,6 +164,28 @@ def test_every_layout_loads(robot, csv):
     s = robot.reset(layout_csv=str(csv), seed=0)
     check_state(s)
     obj = next(r for r in load_layout(csv) if r["type"] == "box")
-    np.testing.assert_allclose(s["box_pos"], [obj["x"], obj["y"]], atol=1e-9)
+    # x exactly; y within OBJECT_REST_GAP (the kinematic model rests the box 2 cm above the table)
+    assert s["box_pos"][0] == pytest.approx(obj["x"], abs=1e-9)
+    assert abs(s["box_pos"][1] - obj["y"]) <= BOX_Y_TOLERANCE + 1e-9
     assert s["gripper_closed"] is False and s["holding"] is False
     assert robot.in_collision() is False, f"start pose collides in {csv.name}"
+
+
+def need_q_start(robot):
+    if "q_start" not in inspect.signature(robot.reset).parameters:
+        pytest.skip("reset() has no q_start yet (needs the robot person's OK)")
+
+
+def test_q_start_sets_the_start_pose(robot):
+    need_q_start(robot)
+    home = robot.reset(seed=0)["q"]
+    start = home + np.array([0.05, -0.05, 0.05])
+    np.testing.assert_allclose(robot.reset(seed=0, q_start=start)["q"], start, atol=1e-9)
+    np.testing.assert_allclose(robot.reset(seed=0)["q"], home, atol=1e-9)      # None = home again
+
+
+@pytest.mark.parametrize("bad", [[9.0, 0.0, 0.0], [0.0, -1.5, 0.0]], ids=["outside_limits", "in_collision"])
+def test_bad_q_start_is_rejected(robot, bad):
+    need_q_start(robot)
+    with pytest.raises(ValueError):
+        robot.reset(seed=0, q_start=bad)

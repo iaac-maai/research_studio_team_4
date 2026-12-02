@@ -1,0 +1,162 @@
+"""ReachEnv: the Gymnasium environment for task T1 (reach), see PROTOCOL.md.
+
+The arm starts at a random collision-free pose and must reach another one
+(joint angles), without touching anything.
+
+Observation (12 numbers, scaled to about -1..1)
+    joint angles (3), angles left to the goal (3), joint speeds (3),
+    tool position (2), time left (1)
+    It does not see obstacles: a policy cannot learn to avoid them in general.
+Action (3 numbers, -1..1)
+    How far to turn each joint in this step: 1 = 0.04 rad (2 rad/s). The target
+    is moved in these small steps because RobotSim.step() itself does not limit
+    the speed of a large target jump.
+Reward
+    + PROGRESS x (distance to goal before - after), in rad (straight-line joint distance)
+    - STEP_COST every step, + SUCCESS_REWARD at the goal, - COLLISION_COST on collision
+End of an episode (info["outcome"])
+    "success"    every joint within TOLERANCE of the goal, no collision
+    "collision"  the backend's in_collision() is True (wins over success)
+    "timeout"    MAX_STEPS steps used (Gymnasium calls this "truncated")
+
+    env = ReachEnv()
+    obs, info = env.reset(seed=1000)        # this start/goal pair can be repeated
+    obs, info = env.reset(options={"q_start": a, "q_goal": b})      # or choose it
+
+The same seed and layout always give the same pair: use sample_task() for RRT-Connect.
+"""
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+
+from roboarm_mujoco import settings as S
+from roboarm_mujoco.rl.kinematic_backend import KinematicSim
+
+TOLERANCE = 0.05          # rad, per joint
+MAX_STEPS = 200           # 4 s
+MAX_STEP = S.MAX_JOINT_SPEED * S.CONTROL_DT      # rad per joint per step
+PROGRESS = 1.0
+STEP_COST = 0.01
+SUCCESS_REWARD = 10.0
+COLLISION_COST = 10.0
+TCP_SCALE = 5.0           # m, about the arm's reach
+EASY = Path(__file__).resolve().parent.parent / "environments" / "easy.csv"
+
+
+def is_free(backend, q):
+    """True if the arm can stand at q (inside the limits, no collision)."""
+    try:
+        backend.reset(q_start=q)
+    except ValueError:
+        return False
+    return True
+
+
+def sample_task(backend, rng, max_tries=10000):
+    """Random (q_start, q_goal): both collision-free, not already at the goal.
+
+    This only checks the two poses, not that a path between them exists.
+    """
+    def free_pose():
+        for _ in range(max_tries):
+            q = rng.uniform(backend.lower, backend.upper)
+            if is_free(backend, q):
+                return q
+        raise RuntimeError("no collision-free pose found in this layout")
+
+    q_start = free_pose()
+    while True:
+        q_goal = free_pose()
+        if np.max(np.abs(q_goal - q_start)) > 2 * TOLERANCE:
+            return q_start, q_goal
+
+
+class ReachEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, layout_csv=EASY, backend=None):
+        """backend: any robot whose reset() has q_start (default: KinematicSim)."""
+        self.backend = KinematicSim() if backend is None else backend
+        self.backend.reset(layout_csv=str(layout_csv))
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, shape=(12,), dtype=np.float32)
+        self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(3,), dtype=np.float32)
+        self._outcome = "not reset"
+
+    # ------------------------------------------------------------ helpers
+    def _distance(self):
+        return float(np.linalg.norm(self.q_goal - self._q))
+
+    def _obs(self, state):
+        b = self.backend
+        middle, half = (b.upper + b.lower) / 2, (b.upper - b.lower) / 2
+        return np.concatenate([
+            (self._q - middle) / half,
+            (self.q_goal - self._q) / (2 * half),
+            self._speed / S.MAX_JOINT_SPEED,
+            state["tcp"] / TCP_SCALE,
+            [1.0 - self._steps / MAX_STEPS],
+        ]).astype(np.float32)
+
+    def _info(self, state):
+        return {
+            "outcome": self._outcome,                  # None while the episode runs
+            "is_success": self._outcome == "success",
+            "q_start": self.q_start.copy(),
+            "q_goal": self.q_goal.copy(),
+            "steps": self._steps,
+            "joint_path_length_rad": self._joint_path,
+            "tcp_path_length_m": self._tcp_path,
+            "final_tcp_error_m": float(np.linalg.norm(state["tcp"] - self._tcp_goal)),
+        }
+
+    # ------------------------------------------------------------ Gymnasium
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        options = options or {}
+        if ("q_start" in options) != ("q_goal" in options):
+            raise ValueError("give both q_start and q_goal, or neither")
+        if "q_start" in options:
+            self.q_start = np.array(options["q_start"], float)
+            self.q_goal = np.array(options["q_goal"], float)
+        else:
+            self.q_start, self.q_goal = sample_task(self.backend, self.np_random)
+        self._tcp_goal = self.backend.reset(q_start=self.q_goal)["tcp"]     # ValueError if not free
+        state = self.backend.reset(q_start=self.q_start)
+        if self.backend.in_collision():
+            raise ValueError("q_start is in collision")
+        self._q, self._tcp = state["q"], state["tcp"]
+        self._target = self._q.copy()
+        self._speed = np.zeros(3)
+        self._steps, self._joint_path, self._tcp_path = 0, 0.0, 0.0
+        self._outcome = None
+        return self._obs(state), self._info(state)
+
+    def step(self, action):
+        if self._outcome is not None:
+            raise RuntimeError("call reset() first: no episode is running")
+        action = np.asarray(action, float).reshape(3)
+        if not np.all(np.isfinite(action)):
+            raise ValueError("action contains NaN or inf")
+        b = self.backend
+        self._target = np.clip(self._target + MAX_STEP * np.clip(action, -1.0, 1.0), b.lower, b.upper)
+
+        before = self._distance()
+        state = b.step(self._target)
+        self._joint_path += float(np.linalg.norm(state["q"] - self._q))
+        self._tcp_path += float(np.linalg.norm(state["tcp"] - self._tcp))
+        self._speed = (state["q"] - self._q) / S.CONTROL_DT
+        self._q, self._tcp = state["q"], state["tcp"]
+        self._steps += 1
+
+        reward = PROGRESS * (before - self._distance()) - STEP_COST
+        if b.in_collision():
+            self._outcome = "collision"
+            reward -= COLLISION_COST
+        elif np.max(np.abs(self.q_goal - self._q)) <= TOLERANCE:
+            self._outcome = "success"
+            reward += SUCCESS_REWARD
+        elif self._steps >= MAX_STEPS:
+            self._outcome = "timeout"
+        terminated = self._outcome in ("success", "collision")
+        return self._obs(state), float(reward), terminated, self._outcome == "timeout", self._info(state)
