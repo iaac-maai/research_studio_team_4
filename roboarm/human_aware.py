@@ -31,7 +31,9 @@ Important simplifications (see README):
     will be. The margin and the check period have to absorb the person's motion
     in between (at 1.4 m/s a person covers 0.7 m in 0.5 s).
   * Simulated time stops while RRT-Connect runs; its real computing time is
-    measured and reported (replan_compute_s) but not charged to the robot.
+    measured and reported (replan_compute_s). By default it is not charged to
+    the robot; with REPLAN_TIME_CHARGE the arm holds still for that time after
+    each query while the person keeps moving (see config.py).
   * The person does not react to the robot. A person who walks into a waiting
     arm still counts as contact.
 """
@@ -175,6 +177,18 @@ def replan_move(robot, env, q, goal, held, rng, margin=cfg.HUMAN_MARGIN,
     return np.array(path), "ok"
 
 
+def compute_charge(measured, charge=None):
+    """Simulated seconds the arm holds still after a replanning query that took
+    `measured` real seconds (see config.REPLAN_TIME_CHARGE)."""
+    charge = cfg.REPLAN_TIME_CHARGE if charge is None else charge
+    if charge == "measured":
+        return float(measured)
+    charge = float(charge)
+    if charge < 0:
+        raise ValueError("REPLAN_TIME_CHARGE must be >= 0 or 'measured'")
+    return charge
+
+
 class HumanGuard:
     """Per-frame decision 'move or hold' for one policy, plus the statistics
     needed to compare policies (stops, waiting time, replans, compute time)."""
@@ -191,8 +205,10 @@ class HumanGuard:
         self.reason = ""
         self._timer = 0.0
         self._checked_step = None
+        self._busy = 0.0            # simulated seconds still "spent" computing (REPLAN_TIME_CHARGE)
+        self._recheck = False       # check the new path as soon as the charge is paid
         self.stats = {"stops": 0, "stopped_s": 0.0, "replan_checks": 0, "replans": 0,
-                      "replans_ok": 0, "replan_compute_s": 0.0}
+                      "replans_ok": 0, "replan_compute_s": 0.0, "charged_s": 0.0}
 
     # ------------------------------------------------------------ helpers
     def _set_hold(self, hold, reason=""):
@@ -207,6 +223,13 @@ class HumanGuard:
             return False
         if self.policy == "stop":
             self._update_stop(sim)
+        elif self._busy > 0:
+            # Still "computing" the last query: hold, then check the new path again at once
+            self._busy -= dt
+            self.stats["charged_s"] += dt
+            self._set_hold(True, "replanning (compute time charged): waiting")
+            if self._busy <= 0 and self._recheck:
+                self._checked_step = None   # check the new path at once
         else:
             self._update_replan(sim, dt)
         if self.holding:
@@ -250,10 +273,15 @@ class HumanGuard:
         self.stats["replans"] += 1
         t0 = time.perf_counter()
         path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
-        self.stats["replan_compute_s"] += time.perf_counter() - t0
+        compute = time.perf_counter() - t0
+        self.stats["replan_compute_s"] += compute
+        self._busy = compute_charge(compute)
         if path is None:
             self._set_hold(True, f"no safe path ({message}): waiting")
             return
         self.stats["replans_ok"] += 1
         sim.replace_current_move(path)
-        self._set_hold(False)
+        # With a compute charge the arm waits, then the new path is checked against
+        # where the person is by then (a failed query just waits for the next check)
+        self._recheck = self._busy > 0
+        self._set_hold(self._busy > 0, "replanning (compute time charged): waiting")

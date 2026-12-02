@@ -282,3 +282,61 @@ def test_person_checker_directional_depends_on_direction(monkeypatch):
     monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "directional")
     assert not person_checker(robot, [towards], 0.0, 0.2, None, False).is_valid(q)
     assert person_checker(robot, [away], 0.0, 0.2, None, False).is_valid(q)
+
+
+# --------------------------------------------------------------------------- #
+# Charging the replanning compute time (REPLAN_TIME_CHARGE)
+# --------------------------------------------------------------------------- #
+def test_compute_charge_values():
+    from human_aware import compute_charge
+    assert compute_charge(0.3, 0) == 0.0
+    assert compute_charge(0.3, "measured") == 0.3
+    assert compute_charge(0.3, 1.5) == 1.5
+    with pytest.raises(ValueError):
+        compute_charge(0.3, -1)
+
+
+def _run_replan(monkeypatch, charge, seed=3, timeout=150.0):
+    monkeypatch.setattr(cfg, "HUMAN_SEED", seed)
+    monkeypatch.setattr(cfg, "REPLAN_TIME_CHARGE", charge)
+    sim = ready_sim(seed=seed)
+    sim.toggle_human("random")
+    sim.set_human_policy("replan")
+    sim.start_pause()
+    t = 0.0
+    while sim.state != "done" and t < timeout:
+        sim.update(1 / 30)
+        t += 1 / 30
+    return sim, t
+
+
+def test_default_does_not_charge_compute_time(monkeypatch):
+    sim, _ = _run_replan(monkeypatch, 0.0)
+    assert sim.guard.stats["replans"] > 0           # the scenario this test relies on
+    assert sim.guard.stats["charged_s"] == 0.0
+
+
+def test_charged_replans_hold_the_arm_and_stay_safe(monkeypatch):
+    sim, _ = _run_replan(monkeypatch, 1.0)
+    st = sim.guard.stats
+    assert st["replans"] > 0
+    # every query costs 1 s of simulated waiting (frames of 1/30 s, so up to one frame more)
+    assert st["replans"] * 1.0 <= st["charged_s"] + 1e-9 <= st["replans"] * (1.0 + 1 / 30) + 1e-9
+    assert st["stopped_s"] >= st["charged_s"] - 1e-9  # charged time is time the arm held still
+    assert sim.human_moving_contact_time == 0.0
+
+
+def test_benchmark_records_check_period_and_charge(tmp_path, monkeypatch):
+    import csv as _csv
+    import human_benchmark
+    for name in ("REPLAN_PERIOD", "HUMAN_REACTION_TIME", "REPLAN_TIME_CHARGE", "HUMAN_MARGIN", "STOP_DISTANCE",
+                 "RESUME_DISTANCE", "HUMAN_MARGIN_MODE", "PREDICTION_MODEL", "HUMAN_BEHAVIOUR",
+                 "HUMAN_PATIENCE", "HUMAN_SEED"):
+        monkeypatch.setattr(cfg, name, getattr(cfg, name))   # restored after the test
+    out = tmp_path / "b.csv"
+    human_benchmark.main(["--runs", "1", "--first-seed", "3", "--policies", "replan",
+                          "--check-period", "0.2", "--compute-charge", "0.5", "--out", str(out)])
+    assert cfg.REPLAN_PERIOD == cfg.HUMAN_REACTION_TIME == 0.2
+    row = next(_csv.DictReader(open(out)))
+    assert float(row["check_period_s"]) == 0.2 and float(row["compute_charge"]) == 0.5
+    assert float(row["charged_s"]) >= 0.5 * int(row["replans"])
