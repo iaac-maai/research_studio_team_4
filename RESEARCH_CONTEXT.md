@@ -18,96 +18,136 @@ Can reinforcement learning find efficient, collision-free trajectories
 for a robotic arm, and how does its performance compare with classical
 motion-planning algorithms?
 
-Extension (agreed by the team on 2026-11-30): how do both approaches
-cope when a person moves through the arm's workspace? Motivation:
-assisting with drywall assembly, where workers walk next to the robot.
-Stopping near people is safe but slow; the aim is motion that stays
-safe without stalling.
+Extension (agreed by the team on 2026-11-30, widened with the professors
+on 2026-12-01): how do both approaches cope when a person moves through the
+arm's workspace, and how much does PREDICTING the person's motion help?
+Motivation: drywall assembly, where the worker is usually at the robot's
+destination. Industry practice (ISO/TS 15066 speed and separation
+monitoring) stops the robot when a person is close, which keeps it safe but
+blocks the task. We measure what safety costs (tasks finished, contact while
+the arm moves, time, waiting) for each strategy. The planning algorithms are
+not new (e.g. MARSHA, STAP); the contribution is the drywall use case made
+measurable and repeatable.
 
 ## Scope
 
-Start with static, fully known 2D environments. Study how obstacles,
-link lengths and joint limits affect reachability and feasible paths.
+Agreed with the professors on 2026-12-01:
 
-Then add a SIMULATED moving person: a dynamic obstacle walking along the
-floor, whose current position and velocity are known exactly (no sensors).
-Compare reactions (ignore, stop, replan) and safety separations (fixed,
-speed-dependent, directional), inspired by ISO/TS 15066 speed and
-separation monitoring.
+1. An arm that goes from A to B around a moving person, in simulation:
+   a 2D planar arm first (static, fully known obstacles), then a SIMULATED
+   person walking through the workspace.
+2. Classical planning (RRT-Connect; OMPL optional) with replanning and
+   safety separations (fixed, speed-dependent, directional), inspired by
+   ISO/TS 15066.
+3. Prediction of the person's motion from what a sensor would give (their
+   past positions), used to keep the arm out of where the person is likely
+   to be next.
+4. Reinforcement learning compared with classical planning on the same
+   tasks, scenes, seeds and metrics.
+5. A path towards the lab's real robot, a UR10e: the planar model rescaled
+   to the UR10e, paths converted to its 6 joints, run in URSim (the
+   manufacturer's simulator) first.
 
-Physical-robot experiments are optional future work.
-Real human sensing (cameras, tracking), predicting human intent, worker
-personalisation and construction-task modelling remain outside the
-current scope.
+Out of scope for now:
+- Running anything on the real UR10e outside the lab's safety procedure
+  and supervision; real-robot tests come only after URSim.
+- Real human sensing (cameras, tracking) and recognising a worker's
+  intentions or tasks; the simulated person's past positions stand in for
+  a sensor.
+- A full drywall-assembly scenario (worker tasks, board stock, wall):
+  the professors asked (2026-12-02) to stay with the A-to-B task, which
+  is complex enough. Drywall assembly remains the motivation only.
+- Worker personalisation and construction-task modelling.
 
 ## Methodology
 
 1. Study point navigation in 2D to understand classical planning.
 2. Study a fixed planar arm and planning in configuration space.
-3. Build an equivalent Gymnasium environment.
-4. Select and evaluate an RL algorithm; PPO and SAC are candidates,
-   not confirmed choices.
-5. Compare RL and classical planning using matched tasks, geometry,
+3. Add a simulated moving person and compare reactions (ignore, stop,
+   replan) and safety separations under fixed seeds.
+4. Add motion prediction and measure its error against the simulated
+   person's true future (horizons of 0.5 to 2 s), then its effect on the
+   task metrics.
+5. Build an equivalent Gymnasium environment; select and evaluate an RL
+   algorithm (PPO and SAC are candidates, not confirmed choices).
+6. Compare RL and classical planning using matched tasks, geometry,
    collision rules, start/goal conditions and evaluation budgets.
+7. Transfer to the UR10e: same planner on a profile with the robot's
+   official dimensions, 6-joint conversion with limit and singularity
+   checks, execution in URSim at low speed.
 
 Before experiments, define success, collision, timeout and failure.
 Use multiple recorded seeds and distinguish training scenarios from
 held-out evaluation scenarios.
 
-Measure success rate, collision rate, joint-space path length,
-tool-path length, planning or inference time, and generalisation.
-Report RL training cost separately from inference time.
-Report path-quality metrics alongside failures and success rates.
+Measure success rate, collision rate, contact with the person while the
+arm moves, joint-space path length, tool-path length, task time including
+replanning compute time, waiting time, planning or inference time, and
+generalisation. Compare times only over seeds that every method finishes,
+and give confidence intervals. Report RL training cost separately from
+inference time. Report path-quality metrics alongside failures and
+success rates.
 
 ## Current progress
 
-Implemented in `roboarm/`:
-- Planar arm kinematics and joint limits.
-- Static obstacle and self-collision checking.
-- RRT-Connect and path shortcutting.
-- Pick-and-place sequencing.
-- Interactive visualisation.
-- Metrics, benchmark tooling and automated tests.
-- Optional OMPL adapter.
-- A simulated moving person and three reactions: ignore, stop, replan
-  (PRs #8, #9). First results over 10 seeds (reproduced 2026-11-30) are
-  in `roboarm/README.md`.
+In `main` (2026-12-01):
+- `roboarm/`: planar arm kinematics and joint limits; obstacle and
+  self-collision checking; RRT-Connect and shortcutting; pick-and-place;
+  interactive visualisation; metrics, benchmarks and automated tests;
+  optional OMPL adapter.
+- Simulated moving person (`human.py`), reactions ignore / stop / replan
+  and separations fixed / speed-dependent / directional (`human_aware.py`),
+  a person who yields instead of walking into the arm, and
+  `human_benchmark.py` on the six team layouts. Results over 10 seeds are
+  in `roboarm/README.md`: an indication, not a conclusion.
+- UR10e profile (`ROBOARM_PROFILE=ur10e`, link lengths from the
+  manufacturer's DH table), conversion to 6 joints (`ur10e.py`) and a
+  print-only-by-default URSim script (`ur10e_send.py`, guide in
+  `roboarm/docs/ursim_ur10e.md`). Nothing has been run in URSim or on the
+  robot yet.
+- `roboarm_mujoco/`: MuJoCo physics version with the agreed robot
+  interface; `environments/`: six layout CSVs, shared reader and
+  validator; `rl/PROTOCOL.md`: RL protocol draft.
 
-In review (open PRs, not yet in main):
-- Separation that grows with the person's speed (#10) and a directional
-  separation swept ahead of the person (#11).
-- MuJoCo physics version (`robot-mujoco`), environment CSV layouts
-  (#7) and the RL experiment protocol (`rl-experiments`).
-
-A separate point-navigation implementation has not been established
-by this audit. The arm implementation already exists, despite the
-conceptual stages above.
+A separate point-navigation implementation has not been established.
+The arm implementation already exists, despite the conceptual stages above.
 
 Not implemented:
-- A Gymnasium environment for this research direction.
-- RL training or an RL-versus-classical evaluation.
+- Motion prediction (the planner sees the person's current position and
+  velocity only).
+- A Gymnasium environment, RL training or an RL-versus-classical evaluation.
+- The person in the MuJoCo physics version.
+- Any run in URSim or on the UR10e.
 
 Existing numerical claims in technical documentation must be reproduced
 before being treated as validated research results.
 
-## Known issue
+## Known issues
 
-Changing link lengths reportedly causes problems.
-The cause has not been diagnosed. Investigate reachability, collisions,
-initial poses and plan invalidation before selecting a fix.
+- Changing link lengths reportedly caused problems. A safe-home search was
+  added in `04d837f`; whether that fixes the issue has not been
+  re-verified.
+- With a person who yields, robot and person wait for each other for most
+  of the run (mutual deadlock): a model of what a blocked worker does is
+  missing.
+- The planned UR10e task flips the elbow twice (large sweeping motions);
+  to be fixed before URSim.
 
 ## Next steps
 
-1. Complete and validate the repository transition.
-2. Reproduce the link-length issue with a recorded configuration.
-3. Establish a reproducible classical-planning baseline.
-4. Agree the benchmark protocol and minimum RL task.
-5. Implement further research stages only after explicit approval.
+Work is split by owner (see the team's prompts); Emma merges pull requests.
+1. Emma: motion prediction (evaluation, then use in replanning), person "patience".
+2. Amelia: UR10e profile without elbow flips, URSim on a lab PC, gripper,
+   lab safety configuration.
+3. Karthik: contract test, analysis of results with confidence intervals,
+   Gymnasium environment for the reach task and a first PPO run.
+4. Implement further research stages only after explicit team approval.
 
 ## History
 
-Previous research is preserved in:
-- `archive/cobuild-original` at `262575e`.
-- `archive/cobuild-integrated-app` at `d18fd18`.
+Previous research is preserved in these archive branches:
+- `archive/cobuild-robot-assistance-and-rl` at `262575e`.
+- `archive/cobuild-camera-simulation-desktop-app` at `d18fd18`.
+- `archive/cobuild-camera-worker-calibration` at `a65b504`.
 
-Neither archive alone contains both development lines.
+No single archive contains every earlier development line.
