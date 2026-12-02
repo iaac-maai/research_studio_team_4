@@ -316,12 +316,17 @@ def test_default_does_not_charge_compute_time(monkeypatch):
     assert sim.guard.stats["charged_s"] == 0.0
 
 
-def test_charged_replans_hold_the_arm_and_stay_safe(monkeypatch):
-    sim, _ = _run_replan(monkeypatch, 1.0)
+@pytest.mark.parametrize("charge", [1.0, 0.05])
+def test_charged_replans_hold_the_arm_and_stay_safe(monkeypatch, charge):
+    sim, t = _run_replan(monkeypatch, charge)
     st = sim.guard.stats
+    # checks come every REPLAN_PERIOD of uncharged time, at each new move and once after each
+    # successful charged query; a failed query must NOT trigger an immediate re-check
+    assert st["replan_checks"] <= ((t - st["charged_s"]) / cfg.REPLAN_PERIOD + len(sim.plan.steps)
+                                   + st["replans_ok"] + 1)
     assert st["replans"] > 0
-    # every query costs 1 s of simulated waiting (frames of 1/30 s, so up to one frame more)
-    assert st["replans"] * 1.0 <= st["charged_s"] + 1e-9 <= st["replans"] * (1.0 + 1 / 30) + 1e-9
+    # every query costs `charge` s of simulated waiting (frames of 1/30 s, so up to one frame more)
+    assert st["replans"] * charge <= st["charged_s"] + 1e-9 <= st["replans"] * (charge + 1 / 30) + 1e-9
     assert st["stopped_s"] >= st["charged_s"] - 1e-9  # charged time is time the arm held still
     assert sim.human_moving_contact_time == 0.0
 

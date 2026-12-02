@@ -276,6 +276,7 @@ class HumanGuard:
         compute = time.perf_counter() - t0
         self.stats["replan_compute_s"] += compute
         self._busy = compute_charge(compute)
+        self._recheck = False       # only a NEW path is checked again right after the charge
         if path is None:
             self._set_hold(True, f"no safe path ({message}): waiting")
             return
