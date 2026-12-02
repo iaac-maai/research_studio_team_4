@@ -206,27 +206,30 @@ class Renderer:
 
     # ------------------------------------------------------------ person
     def _draw_humans(self, surf, sim):
-        """The moving person: a translucent capsule with a head (red on contact)."""
+        """The moving bodies: the person, a translucent capsule with a head; a moving
+        obstacle (cart), a grey-blue capsule without one. Red on contact."""
         if not sim.env.humans:
             return
         t = sim.env.time
-        gap = sim.human_clearance()
-        contact = gap <= 0.0
         for h in sim.env.humans:
+            contact = sim.body_clearance(h) <= 0.0
+            person = h.kind == "person"
+            edge = C["human_edge"] if person else C["mover_edge"]
             layer = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
             a, b = to_screen(h.axis(t))
             r = h.radius * SCALE
-            fill = C["human_contact"] if contact else C["human"]
+            fill = C["human_contact"] if contact else (C["human"] if person else C["mover"])
             if sim.guard.policy != "none":
                 # the separation the robot tries to keep (dashed outline)
                 base = (cfg.HUMAN_MARGIN if sim.guard.policy == "replan" else cfg.STOP_DISTANCE)
                 ring = to_screen(safety_polygon(h, t, base))
                 for p0, p1 in zip(ring, np.roll(ring, -1, axis=0)):
-                    dashed_line(layer, C["human_edge"] + (170,), p0, p1, 6, 2)
-            outlined_capsule(layer, fill + (170,), C["human_edge"] + (220,), a, b, r)
-            head = to_screen(h.axis(t)[1] + np.array([0.0, h.radius * 0.35]))
-            aa_circle(layer, C["human_edge"] + (230,), head, r * 0.62)
-            aa_circle(layer, (250, 228, 200, 255), head, r * 0.55)
+                    dashed_line(layer, edge + (170,), p0, p1, 6, 2)
+            outlined_capsule(layer, fill + (170,), edge + (220,), a, b, r)
+            if person:
+                head = to_screen(h.axis(t)[1] + np.array([0.0, h.radius * 0.35]))
+                aa_circle(layer, edge + (230,), head, r * 0.62)
+                aa_circle(layer, (250, 228, 200, 255), head, r * 0.55)
             surf.blit(layer, (0, 0))
 
     def _draw_human_labels(self, surf, sim):
@@ -234,9 +237,9 @@ class Renderer:
         if not sim.env.humans:
             return
         t = sim.env.time
-        gap = sim.human_clearance()
-        contact = gap <= 0.0
         for h in sim.env.humans:
+            gap = sim.body_clearance(h)
+            contact = gap <= 0.0
             # velocity arrow (1 m/s = 0.6 m on screen)
             v = h.velocity(t)
             top = to_screen(h.axis(t)[1] + np.array([0.0, h.radius + 0.25]))
@@ -562,10 +565,13 @@ class Renderer:
         if sim.held is not None:
             text += "    holding object"
         if sim.env.humans:
-            line = (f"person: t {sim.env.time:5.1f} s    reaction {sim.guard.policy}"
+            line = (f"moving bodies: t {sim.env.time:5.1f} s    reaction {sim.guard.policy}"
                     f"{'  (WAITING)' if sim.guard.holding else ''}    contact {sim.human_contact_time:.1f} s,"
                     f" of which arm moving {sim.human_moving_contact_time:.1f} s")
-            pt = self.fonts["small"].render(line, True, C["error"] if sim.human_moving_contact_time > 0 else C["text"])
+            if sim.mover is not None:
+                line += f"    {sim.mover.name.lower()} hit while moving {sim.mover_moving_contact_time:.1f} s"
+            bad = sim.human_moving_contact_time > 0 or sim.mover_moving_contact_time > 0
+            pt = self.fonts["small"].render(line, True, C["error"] if bad else C["text"])
             surf.blit(pt, (10, cfg.WINDOW_HEIGHT - 60))
         t = self.fonts["small"].render(text, True, color)
         surf.blit(t, (10, cfg.WINDOW_HEIGHT - 22))

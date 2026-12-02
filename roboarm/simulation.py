@@ -27,7 +27,7 @@ import config as cfg
 from attempt import naive_attempt
 from collision import CollisionChecker
 from environment import Environment
-from human import default_human
+from human import default_human, default_mover
 from human_aware import POLICIES, HumanGuard
 from metrics import append_log, densify
 from pick_place import GripperAction, Move, TaskPlanner
@@ -83,6 +83,10 @@ class Simulation:
         self.human_wait_time = 0.0      # seconds a "yields" person waited for the robot
         self.mutual_wait_time = 0.0     # ... while the arm was also holding for the person (possible deadlock)
         self.human_backoffs = 0         # times an impatient person backed off (HUMAN_PATIENCE)
+        self.mover_contact_time = 0.0   # seconds touching a moving obstacle (crane load, cart, ...)
+        self.mover_moving_contact_time = 0.0   # ... of which the arm was moving (a collision)
+        self.arm_travel_rad = 0.0       # joint-space distance the arm actually moved (efficiency)
+        self.tcp_travel_m = 0.0         # distance the tool centre point actually moved (efficiency)
         self.guard = HumanGuard(cfg.HUMAN_POLICY, np.random.default_rng(seed))
         if cfg.HUMAN_ENABLED:
             self.env.humans.append(default_human())
@@ -120,18 +124,43 @@ class Simulation:
             self.state = "idle"
 
     # ------------------------------------------------------------ person
+    # env.humans holds every MOVING body: people (kind "person") and moving
+    # obstacles such as a crane load (kind "obstacle", see human.default_mover).
+    # The reaction policies treat them all alike; contacts are counted per kind.
+    def _bodies(self, kind):
+        return [h for h in self.env.humans if kind is None or h.kind == kind]
+
     @property
     def human(self):
-        return self.env.humans[0] if self.env.humans else None
+        people = self._bodies("person")
+        return people[0] if people else None
+
+    @property
+    def mover(self):
+        movers = self._bodies("obstacle")
+        return movers[0] if movers else None
+
+    def toggle_mover(self, kind=None, pattern=None):
+        """Add / remove a moving obstacle (config.MOVERS). With `kind` given it is
+        (re)placed; without, it is toggled."""
+        if self.mover is not None and kind is None:
+            self.env.humans[:] = self._bodies("person")
+            self.set_status("Moving obstacle removed.")
+            return
+        self.env.humans[:] = self._bodies("person") + [default_mover(kind, pattern)]
+        self.mover_contact_time = 0.0
+        self.mover_moving_contact_time = 0.0
+        self.set_status(f"A {self.mover.name.lower()} is moving through the workspace. "
+                        f"Reaction: {self.guard.policy} (M to change).", "warn")
 
     def toggle_human(self, pattern=None):
-        """Add / remove the moving person. The planner ignores the person for now:
-        plans are made for the static scene, so the person can walk into the arm."""
-        if self.env.humans and pattern is None:
-            self.env.humans.clear()
+        """Add / remove the moving person (a moving obstacle, if any, stays).
+        The task plan is made for the static scene; the reaction policy handles the person."""
+        if self.human is not None and pattern is None:
+            self.env.humans[:] = self._bodies("obstacle")
             self.set_status("Person removed.")
             return
-        self.env.humans[:] = [default_human(pattern or cfg.HUMAN_PATTERN)]
+        self.env.humans[:] = [default_human(pattern or cfg.HUMAN_PATTERN)] + self._bodies("obstacle")
         self.env.time = 0.0
         self.human_contact_time = 0.0
         self.human_moving_contact_time = 0.0
@@ -213,13 +242,19 @@ class Simulation:
                     self.mutual_wait_time += dt
         self.env.time += dt
 
-    def human_clearance(self):
-        """Smallest distance (m) between the robot (incl. a carried object) and the
-        person right now; <= 0 means contact. inf without a person."""
-        if not self.env.humans:
-            return float("inf")
+    def body_clearance(self, body):
+        """Distance (m) between the robot (incl. a carried object) and one moving body now."""
         sa, sb, radii = self.robot.collision_parts(self.q[None], self.finger, self.held)
-        return min(h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time) for h in self.env.humans)
+        return body.clearance_to_capsules(sa[0], sb[0], radii, self.env.time)
+
+    def human_clearance(self, kind="person"):
+        """Smallest distance (m) between the robot (incl. a carried object) and the
+        people right now (kind "obstacle": the moving obstacles; None: every moving
+        body); <= 0 means contact. inf if there is none."""
+        bodies = self._bodies(kind)
+        if not bodies:
+            return float("inf")
+        return min(self.body_clearance(h) for h in bodies)
 
     # ------------------------------------------------------------ editing
     def on_environment_changed(self):
@@ -545,10 +580,19 @@ class Simulation:
         self._update(dt)
         # Contact while the arm moves is what safety standards forbid (ISO/TS 15066
         # "speed and separation monitoring": the robot must be stopped at contact).
-        if self.env.humans and dt > 0 and self.human_clearance() <= 0.0:
-            self.human_contact_time += dt
-            if not np.array_equal(q_before, self.q):
-                self.human_moving_contact_time += dt
+        moved = not np.array_equal(q_before, self.q)
+        if moved:
+            self.arm_travel_rad += float(np.linalg.norm(self.q - q_before))
+            self.tcp_travel_m += float(np.linalg.norm(self.robot.tcp(self.q) - self.robot.tcp(q_before)))
+        if self.env.humans and dt > 0:
+            if self.human_clearance("person") <= 0.0:
+                self.human_contact_time += dt
+                if moved:
+                    self.human_moving_contact_time += dt
+            if self.human_clearance("obstacle") <= 0.0:
+                self.mover_contact_time += dt
+                if moved:
+                    self.mover_moving_contact_time += dt
 
     def _update(self, dt):
         self.poll_worker()
@@ -561,7 +605,7 @@ class Simulation:
         was_holding = self.guard.holding
         if self.guard.update(self, dt):
             if not was_holding:
-                self.set_status(f"Person: {self.guard.reason}.", "warn")
+                self.set_status(f"Moving body: {self.guard.reason}.", "warn")
             return
         if was_holding:
             self.set_status(self._step_label())
