@@ -79,3 +79,11 @@ def test_different_scenes_are_not_compared(tmp_path):
     rows = [_row(1, "stop", True, patience_s=""), _row(1, "replan", True, patience_s="3")]
     _write(tmp_path / "r.csv", rows, fields)
     assert paired(group(read_rows([str(tmp_path / "r.csv")]))) == []
+
+
+def test_old_walk_files_are_recognised_by_their_name(tmp_path):
+    old = ["layout", "person", "policy", "run", "distance_m", "margin_mode", "success", "task_time_s",
+           "min_gap_m", "moving_contact_s"]
+    path = tmp_path / "human_benchmark_walk_d0.20_directional_20261202_145327.csv"
+    _write(path, [_row(1, "stop", True)], old)
+    assert read_rows([str(path)])[0]["pattern"] == "walk"

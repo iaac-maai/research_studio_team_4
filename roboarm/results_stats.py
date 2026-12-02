@@ -23,7 +23,7 @@ exact two-sided McNemar test (binomial on b + c discordant seeds). A small p
     python results_stats.py results/*.csv --out results/stats_summary.csv
 
 Columns that older CSVs do not have are filled with their default
-(pattern "random", patience "", check period 0.5, compute charge 0).
+(pattern "walk" if the file name has the _walk tag, otherwise "random", patience "", check period 0.5, compute charge 0).
 Only numpy is needed.
 """
 import argparse
@@ -31,6 +31,7 @@ import csv
 import glob
 import itertools
 import math
+import os
 
 import numpy as np
 
@@ -82,6 +83,8 @@ def read_rows(paths):
     for path in paths:
         with open(path, newline="") as f:
             for r in csv.DictReader(f):
+                if r.get("pattern") in (None, "") and "_walk_" in os.path.basename(path):
+                    r["pattern"] = "walk"   # files from before the pattern column, tagged in the name
                 for key, value in DEFAULTS.items():
                     if r.get(key) in (None, ""):
                         r[key] = value
