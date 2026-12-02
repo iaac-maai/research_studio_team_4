@@ -10,6 +10,8 @@ mode, patience, check period, compute charge, policy). For each group:
   task time        mean over SUCCESSFUL runs, 95 % bootstrap interval
                    (percentile, 10 000 resamples, fixed seed so it is reproducible)
   min gap          mean smallest robot-person distance
+  mover hit        k/n runs that touched the moving obstacle while the arm moved (a collision)
+  detour ratio     mean arm travel / static plan length over successful runs (needs the newer columns)
 
 With --paired, every two groups of the same scene (same layout, person,
 pattern, patience, check period, compute charge) are compared on the seeds
@@ -35,10 +37,11 @@ import os
 
 import numpy as np
 
-SCENE_KEYS = ("layout", "person", "pattern", "patience_s", "check_period_s", "compute_charge")
+SCENE_KEYS = ("layout", "person", "pattern", "patience_s", "check_period_s", "compute_charge", "mover",
+              "mover_pattern")
 GROUP_KEYS = SCENE_KEYS[:3] + ("distance_m", "margin_mode") + SCENE_KEYS[3:] + ("policy",)
 DEFAULTS = {"layout": "config", "person": "oblivious", "pattern": "random", "patience_s": "",
-            "check_period_s": "0.5", "compute_charge": "0"}
+            "check_period_s": "0.5", "compute_charge": "0", "mover": "none", "mover_pattern": ""}
 
 
 def wilson(k, n, z=1.959964):
@@ -93,6 +96,8 @@ def read_rows(paths):
                 r["success"] = r["success"] == "True"
                 for key in ("task_time_s", "min_gap_m", "moving_contact_s"):
                     r[key] = float(r[key])
+                for key in ("mover_moving_contact_s", "detour_ratio"):      # newer columns
+                    r[key] = float(r[key]) if r.get(key) not in (None, "") else float("nan")
                 r["run"] = int(r["run"])
                 r["file"] = path
                 rows.append(r)
@@ -110,6 +115,8 @@ def summarise_group(runs):
     n = len(runs)
     ok = [r for r in runs if r["success"]]
     contact = sum(r["moving_contact_s"] > 0 for r in runs)
+    hits = sum(r["mover_moving_contact_s"] > 0 for r in runs)
+    detours = [r["detour_ratio"] for r in ok if not math.isnan(r["detour_ratio"])]
     t_mean, t_lo, t_hi = bootstrap_mean([r["task_time_s"] for r in ok])
     s_lo, s_hi = wilson(len(ok), n)
     c_lo, c_hi = wilson(contact, n)
@@ -117,6 +124,7 @@ def summarise_group(runs):
             "contact": contact, "contact_lo": c_lo, "contact_hi": c_hi,
             "time_mean": t_mean, "time_lo": t_lo, "time_hi": t_hi,
             "min_gap_mean": float(np.mean([r["min_gap_m"] for r in runs])),
+            "mover_hits": hits, "detour_mean": float(np.mean(detours)) if detours else float("nan"),
             "seeds": sorted(r["run"] for r in runs)}
 
 
@@ -151,6 +159,8 @@ def _scene_text(d):
     text = f"layout {d['layout']}, person {d['person']}, pattern {d['pattern']}"
     if d["patience_s"]:
         text += f", patience {d['patience_s']} s"
+    if d["mover"] != "none":
+        text += f", mover {d['mover']} ({d['mover_pattern']})"
     return text + f", check period {d['check_period_s']} s, compute charge {d['compute_charge']}"
 
 
@@ -174,8 +184,9 @@ def main(argv=None):
         by_scene.setdefault(_scene_text(d), []).append(key)
     for scene, keys in by_scene.items():
         print(f"### {scene}\n")
-        print("| policy / margin | d (m) | success | 95 % CI | moving contact | 95 % CI | task time (s) | 95 % CI | min gap (m) |")
-        print("|---|---|---|---|---|---|---|---|---|")
+        print("| policy / margin | d (m) | success | 95 % CI | moving contact | 95 % CI | task time (s) | 95 % CI "
+              "| min gap (m) | mover hit while moving | detour ratio |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|")
         for key in keys:
             s = summarise_group(groups[key])
             d = dict(zip(GROUP_KEYS, key))
@@ -184,7 +195,8 @@ def main(argv=None):
             print(f"| {_label(key)} | {d['distance_m']} | {s['success']}/{s['n']} "
                   f"| {100 * s['success_lo']:.0f}–{100 * s['success_hi']:.0f} % "
                   f"| {s['contact']}/{s['n']} | {100 * s['contact_lo']:.0f}–{100 * s['contact_hi']:.0f} % "
-                  f"| {time_text[0]} | {time_text[1]} | {s['min_gap_mean']:+.2f} |")
+                  f"| {time_text[0]} | {time_text[1]} | {s['min_gap_mean']:+.2f} "
+                  f"| {s['mover_hits']}/{s['n']} | {s['detour_mean']:.2f} |")
             table.append({**d, **{k: v for k, v in s.items() if k != "seeds"}})
         print()
     if args.paired:

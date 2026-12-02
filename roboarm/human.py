@@ -146,6 +146,9 @@ class Human:
     # reverse (delay grows twice as fast as time), so the person retraces their route.
     waited: float = 0.0
     backing: float = 0.0
+    # "person" or "obstacle" (a moving cart or machine, see default_mover): obstacles never
+    # yield and their contacts are reported apart from contacts with people.
+    kind: str = "person"
     _template: np.ndarray = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -166,7 +169,7 @@ class Human:
         (used to keep a safety distance)."""
         twin = Human(self.name, self.trajectory, self.height + 2 * margin, self.radius + margin,
                      self.floor_y - margin, self.arc_points, self.yields, self.delay, self.waiting)
-        twin.waited, twin.backing = self.waited, self.backing
+        twin.waited, twin.backing, twin.kind = self.waited, self.backing, self.kind
         return twin
 
     def _x(self, t):
@@ -269,3 +272,24 @@ def default_human(pattern=None, seed=None, region=None, behaviour=None):
     else:
         raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
     return Human("Person", traj, yields=behaviour == "yields")
+
+
+def default_mover(kind=None, pattern=None, seed=None):
+    """A moving obstacle that is not a person (config.MOVERS): e.g. a cart pushed
+    along the floor. Same body model and trajectory generators as the person; never yields.
+    The random seed is HUMAN_SEED + MOVER_SEED_OFFSET unless given."""
+    kind = kind or cfg.MOVER_KIND
+    if kind not in cfg.MOVERS:
+        raise ValueError(f"unknown mover {kind!r} (use one of {sorted(cfg.MOVERS)})")
+    spec = cfg.MOVERS[kind]
+    pattern = pattern or cfg.MOVER_PATTERN
+    seed = cfg.HUMAN_SEED + cfg.MOVER_SEED_OFFSET if seed is None else seed
+    x_min, x_max = spec["region"]
+    if pattern == "walk":
+        traj = back_and_forth(x_min, x_max, speed=spec["walk_speed"])
+    elif pattern == "random":
+        traj = random_walk(np.random.default_rng(seed), x_min, x_max, speed_range=spec["speed_range"])
+    else:
+        raise ValueError(f"unknown mover pattern {pattern!r} (use 'walk' or 'random')")
+    return Human(spec["name"], traj, height=spec["height"], radius=spec["radius"],
+                 floor_y=spec["floor_y"], yields=False, kind="obstacle")

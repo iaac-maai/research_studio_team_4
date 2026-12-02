@@ -97,6 +97,23 @@ HUMAN_YIELD_DISTANCE = 0.3     # m between the person's body and the robot at wh
 HUMAN_PATIENCE = None          # s a "yields" person waits before backing off (None = waits forever, as before)
 HUMAN_BACK_OFF = 2.0           # s the person then walks back along their own route before trying again
 
+# Moving obstacles that are NOT people (human.default_mover). Same model as the person (a
+# capsule on a timed x(t) trajectory), so the same replanning and margins apply, but they
+# never yield, and contact with them is reported separately (a collision, not a person contact).
+#   cart  a trolley pushed along the floor between the robot and table A
+# region: x range (m); floor_y: bottom of the body (m); height / radius as for the person;
+# speed_range: m/s per leg ("random") and walk_speed for the regular "walk" pattern. ASSUMED values.
+# (A crane load crossing in mid-air was tried and dropped: in this 2D scene link 1 stands
+# above the base and the grasp poses at A and B fill the mid-air band, so a load there
+# blocks the task itself rather than the path between A and B.)
+MOVERS = {
+    "cart": {"name": "Cart", "height": 1.10, "radius": 0.35, "floor_y": 0.0, "region": (-2.2, -0.6),
+             "walk_speed": 0.6, "speed_range": (0.3, 0.9)},
+}
+MOVER_KIND = "cart"            # used by the X key / --mover
+MOVER_PATTERN = "walk"         # "walk" (regular crane / trolley run) or "random"
+MOVER_SEED_OFFSET = 1000       # the mover's random seed is HUMAN_SEED + this (independent of the person)
+
 # How the robot reacts to the person while executing a plan (human_aware.py):
 #   "none"   ignore the person (contacts can happen)
 #   "stop"   baseline: stop when the person is closer than STOP_DISTANCE,
@@ -223,6 +240,8 @@ COLORS = {
     "human": (232, 196, 60),
     "human_edge": (120, 92, 20),
     "human_contact": (226, 50, 50),
+    "mover": (150, 170, 190),
+    "mover_edge": (60, 80, 100),
     "panel": (36, 40, 52),
     "panel_text": (225, 228, 235),
     "panel_dim": (140, 146, 160),
