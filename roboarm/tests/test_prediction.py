@@ -107,3 +107,52 @@ def test_occupancy_is_wider_further_ahead():
     widths = [np.ptp(poly[:, 0]) for _, poly in occ]
     assert all(w2 > w1 for w1, w2 in zip(widths, widths[1:]))
     assert widths[0] >= 2 * cfg.HUMAN_RADIUS                  # never thinner than the body
+
+
+# --------------------------------------------------------------------------- the "predicted" margin mode
+def test_sensor_history_only_samples_recent_past():
+    sensor = P.Sensor(history=2.0)
+    times, _ = sensor.observe(walker(), 10.0)
+    assert times[0] == pytest.approx(8.0) and times[-1] == pytest.approx(10.0)
+    times, _ = sensor.observe(walker(), 10.5)              # later calls continue from there
+    assert times[-1] == pytest.approx(10.5) and len(times) == 26
+
+
+def test_predicted_interval_uses_only_the_past_and_covers_a_steady_walker():
+    h = no_future_walker(now=6.0)
+    lo, hi = P.predicted_interval(h, 6.0, horizon=0.5)      # raises if the future is queried
+    truth = walker(speed=0.8)
+    for t in (6.0, 6.25, 6.5):
+        assert lo <= truth.position(t)[0] <= hi
+    assert P.predicted_interval(h, 6.0, horizon=0.5) == (lo, hi)   # repeatable
+
+
+def test_predicted_mode_keeps_the_future_body_clear(monkeypatch):
+    from human_aware import MARGIN_MODES, safety_polygon
+    assert "predicted" in MARGIN_MODES
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "predicted")
+    h = walker(speed=0.8)
+    poly = safety_polygon(h, 6.0, 0.2)
+    for t in (6.0, 6.5):                                     # now and one reaction time later
+        a, b = h.axis(t)
+        assert point_in_convex_polygon((a + b) / 2, poly)
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "fixed")
+    assert np.ptp(poly[:, 0]) > np.ptp(safety_polygon(h, 6.0, 0.2)[:, 0])   # wider than the fixed margin
+
+
+@pytest.mark.parametrize("model", ["kalman", "reachable"])
+def test_stop_policy_reacts_to_an_approaching_person_in_predicted_mode(monkeypatch, model):
+    from simulation import Simulation
+    monkeypatch.setattr(cfg, "HUMAN_MARGIN_MODE", "predicted")
+    monkeypatch.setattr(cfg, "PREDICTION_MODEL", model)
+    sim = Simulation(seed=0)
+    sim.request_plan(); sim._worker.join(); sim.update(0.0)
+    x_tcp = sim.robot.tcp(sim.q)[0]
+    # 2.6 m tall (level with the fingers), 0.9 m right of the gripper, walking towards it at 1 m/s
+    sim.env.humans = [Human("P", Trajectory([0.0, 100.0], [x_tcp + 3.9, x_tcp - 96.1]), height=2.6)]
+    sim.env.time = 3.0                                        # the person has been seen for 3 s
+    assert sim.human_clearance() > 0.2                        # far enough for the fixed rule
+    sim.set_human_policy("stop")
+    sim.start_pause()
+    sim.update(1 / 30)
+    assert sim.guard.holding

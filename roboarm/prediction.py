@@ -13,6 +13,10 @@ Models (each returns a mean position and an uncertainty for future instants):
                        observations, continued into the future
   kalman               Kalman filter with a constant-velocity model: filters
                        the sensor noise and propagates its own uncertainty
+  reachable            no guess about direction: anywhere the person can reach
+                       at their top speed (PREDICTION_MAX_SPEED) from the last
+                       observation. Safe by construction if they never walk
+                       faster; the reference, as in speed and separation monitoring
 
 Uncertainty: sigma (m) grows with the horizon. The predicted OCCUPANCY at a
 future instant is the person's body swept over [mean - k*sigma, mean + k*sigma]
@@ -32,7 +36,7 @@ import numpy as np
 import config as cfg
 from geometry import convex_hull
 
-MODELS = ("snapshot", "constant_velocity", "kalman")
+MODELS = ("snapshot", "constant_velocity", "kalman", "reachable")
 
 
 # --------------------------------------------------------------------------- #
@@ -42,7 +46,10 @@ class Sensor:
     """A simulated position sensor: samples the person's x position at `rate` Hz
     with Gaussian noise of `noise` m. It never looks past the time it is asked about."""
 
-    def __init__(self, rate=None, noise=None, rng=None):
+    def __init__(self, rate=None, noise=None, rng=None, history=None):
+        """history: on the first observe(), only sample the last `history` seconds
+        (None = from time 0)."""
+        self.history = history
         self.rate = float(cfg.PREDICTION_SENSOR_RATE if rate is None else rate)
         self.noise = float(cfg.PREDICTION_SENSOR_NOISE if noise is None else noise)
         self.rng = rng if rng is not None else np.random.default_rng(0)
@@ -50,7 +57,9 @@ class Sensor:
 
     def observe(self, human, t):
         """Record every sample due up to time t (inclusive). Returns (times, xs) seen so far."""
-        k = len(self.times)
+        if not self.times and self.history is not None:
+            self._next = max(0, int(np.ceil((t - self.history) * self.rate - 1e-9)))
+        k = getattr(self, "_next", 0) if not self.times else int(round(self.times[-1] * self.rate)) + 1
         while k / self.rate <= t + 1e-9:
             ts = k / self.rate
             self.times.append(ts)
@@ -90,6 +99,13 @@ def predict(times, xs, t, horizon, dt, model="kalman"):
     tau = future - t
     noise = cfg.PREDICTION_SENSOR_NOISE
     accel = cfg.PREDICTION_MAX_ACCEL
+
+    if model == "reachable":
+        # half-width k * sigma = top speed x time + k * sensor noise
+        k = cfg.PREDICTION_SIGMAS
+        mean = np.full_like(tau, xs[-1])
+        sigma = cfg.PREDICTION_MAX_SPEED * tau / k + noise
+        return Prediction(future, mean, sigma)
 
     if model == "snapshot" or len(times) < 2:
         mean = np.full_like(tau, xs[-1])
@@ -166,3 +182,20 @@ def predict_occupancy(human, t, horizon, dt, model="kalman", sensor=None):
     sensor = sensor if sensor is not None else Sensor()
     times, xs = sensor.observe(human, t)
     return occupancy(human, predict(times, xs, t, horizon, dt, model))
+
+
+def predicted_interval(human, t, horizon=None, model=None):
+    """(lo, hi): the range of x the person's body centre may cover from now until
+    t + horizon, from past noisy observations only (used by human_aware's
+    "predicted" margin mode). The sensor noise is seeded by t, so the same call
+    always gives the same answer."""
+    horizon = cfg.HUMAN_REACTION_TIME if horizon is None else horizon
+    model = cfg.PREDICTION_MODEL if model is None else model
+    sensor = Sensor(rng=np.random.default_rng(int(round(t * 1000)) % 2 ** 32),
+                    history=cfg.PREDICTION_KALMAN_HISTORY)
+    times, xs = sensor.observe(human, t)
+    pr = predict(times, xs, t, horizon, min(0.1, horizon), model)
+    k = cfg.PREDICTION_SIGMAS
+    lo = min(xs[-1], float(np.min(pr.mean - k * pr.sigma)))
+    hi = max(xs[-1], float(np.max(pr.mean + k * pr.sigma)))
+    return lo, hi
