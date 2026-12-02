@@ -53,6 +53,9 @@ python human_benchmark.py --runs 10        # compare none / stop / replan on the
 python human_benchmark.py --margin-mode speed   # same, with a separation that grows with the person's speed
 python human_benchmark.py --margin-mode directional   # same, separation swept ahead of the walking person
 python prediction_eval.py --pattern walk   # how well each model predicts the person's motion
+python main.py --human random --mover cart --policy replan   # a person AND a moving cart (key X toggles the cart)
+python human_benchmark.py --person none --mover cart --mover-pattern random   # only the cart
+python results_stats.py "results/human_benchmark_yields_patience3_*.csv" --paired   # 95 % intervals, paired tests
 ```
 
 Every adjustable number (sizes, joint limits, obstacle layout, planner settings, colours) is in [config.py](config.py).
@@ -359,6 +362,47 @@ A person who walks into the arm is not realistic, and neither is one who waits f
 | directional | yields, patience 3 s | 2/10 | 5/10 | 0/10 | 0 s | 40.7 · 12.8 |
 
 With a person who keeps their distance and gives up when blocked, **replanning finishes most tasks with no contact at all**: none while the arm moves, none with the arm stopped, and the minimum gap stays positive. The person backs off 3–4 times per run with replan, and 9–11 times with stop. Stopping still blocks: when the person comes back, the arm stops again. The extra margin of the directional mode is not needed here, because the person already keeps away. Patience time and back-off distance are assumptions about workers; they have not been measured. CSVs: `results/human_benchmark_yields_patience3_d0.20_*_20261202_*.csv`.
+
+#### Statistics, more seeds, faster checks and compute time (2026-12-02)
+
+`results_stats.py` reads benchmark CSVs (never changes them) and gives, per configuration, the success and contact rates with **95 % Wilson intervals**, the task time with a 95 % bootstrap interval, and **exact McNemar tests** between strategies on the seeds they share. With 10 seeds the patience result above (replan 8/10 vs stop 3/10) gives p = 0.06: not yet significant. Re-run with **50 seeds** (default scene, base 0.2 m, check every 0.5 s, MacBook, 2026-12-02):
+
+| person | reaction / margin | success (95 % CI) | runs with contact while moving | task time (s) |
+|---|---|---|---|---|
+| yields, patience 3 s | **replan / fixed** | **44/50 (76–94 %)** | **0/50** | 53.4 |
+| yields, patience 3 s | stop / fixed | 26/50 (39–65 %) | 0/50 | 37.2 |
+| yields, patience 3 s | replan / directional | 30/50 (46–72 %) | 0/50 | 65.1 |
+| walks into the arm | replan / fixed | 49/50 (90–100 %) | **14/50** (17–42 %) | 56.2 |
+| walks into the arm | **replan / directional** | **38/50 (63–86 %)** | **0/50** | 65.1 |
+| walks into the arm | replan / speed | 21/50 (29–56 %) | 0/50 | 72.7 |
+| walks into the arm | stop / fixed | 33/50 (52–78 %) | 0/50 | 46.6 |
+
+Replan vs stop with the patient person: 19 seeds only replan finishes, 1 only stop, **p < 0.001**. The 10-seed numbers were off (stop 3/10 vs 26/50; replan/fixed contact 2/10 vs 14/50): 10 seeds are not enough. A re-run of the patience/fixed configuration gave identical rows (the benchmark is deterministic). **Six layouts** (20 seeds, patience 3 s, fixed margin): replan beats stop in all six with zero contact (easy 13 vs 10, one_obstacle 20 vs 9, cluttered 18 vs 6, default 17 vs 12, narrow_passage 20 vs 7, cluttered_hard 13 vs 3; p ≤ 0.002 in four, not significant in easy and default).
+
+`--check-period S` sets how often the robot looks at the person (`REPLAN_PERIOD`) and, with it, the reaction time of the speed / directional / predicted margins. At **0.2 s** (10 seeds, person walks into the arm): predicted-kalman goes from 0/10 to 5/10 (random person) but stays 0/10 (regular walker, not yet understood), predicted-reachable stays 0/10, and the **directional margin reaches 9/10 (random) and 10/10 (walk) with no contact**. Looking more often helps more than predicting, in this scene.
+
+`--compute-charge measured` (`REPLAN_TIME_CHARGE`) makes the arm hold still for the real computing time of each replanning query while the person moves on; the new path is checked again before use. Default 0 = not charged (all earlier results). Measured (50 seeds, MacBook, two benchmarks in parallel): about 15 ms per query; patient person 45/50, 0 contact, 57.5 s; person walking into the arm 48/50, 10/50 with contact. Charging the compute time does not change the conclusions here.
+
+#### Moving obstacles that are not people, and efficiency (2026-12-02)
+
+`human.default_mover` builds a moving obstacle from `config.MOVERS`: a **cart** (1.1 m high, 0.7 m wide, 0.3–0.9 m/s, ASSUMED) pushed along the floor between the robot and table A, while the person stays near B. It uses the person's body and trajectory model, so the reactions and margins apply unchanged, but it never yields and contact with it is reported apart (`mover_*` columns: contact while the arm moves = a collision). In the app: `--mover cart` or key X. A crane load crossing in mid-air was tried and dropped: in this 2D scene it blocks the grasp poses at A and B, not the way between them.
+
+The benchmark also records how far the arm really moves (`arm_travel_rad`, `tcp_travel_m`) and `detour_ratio` = arm travel / static plan length (1 = the plan as made).
+
+20 seeds, cart moving at random (seed = run + 1000), base 0.2 m, check every 0.5 s, MacBook, 2026-12-02:
+
+| scene | reaction / margin | success | person contact while moving | cart hit while moving | task time (s) | detour ratio |
+|---|---|---|---|---|---|---|
+| cart only | none | 20/20 | – | **6/20** | 30.8 | 1.00 |
+| cart only | stop / fixed | 20/20 | – | 0/20 | 33.9 | 1.00 |
+| cart only | replan / fixed | 20/20 | – | 0/20 | 33.8 | 1.00 |
+| cart only | replan / directional | 20/20 | – | 0/20 | 37.5 | 1.02 |
+| cart + patient person | none | 20/20 | 14/20 | 6/20 | 30.8 | 1.00 |
+| cart + patient person | stop / fixed | 10/20 | 0/20 | 0/20 | 38.4 | 1.00 |
+| cart + patient person | **replan / fixed** | **16/20** | 0/20 | **1/20** | 58.8 | 1.06 |
+| cart + patient person | replan / directional | 11/20 | 0/20 | 0/20 | 71.4 | 1.12 |
+
+The cart alone is easy (it only crosses the way to A; stopping or replanning both avoid it at about +3 s). With the person as well, replanning still finishes more than stopping (16 vs 10, p = 0.11 with 20 seeds: not significant yet) but the fixed margin let the arm touch the cart once; the directional margin avoided it at the cost of fewer finished tasks. **Efficiency**: with the patient person alone (50 seeds), replanned paths are only 2 % longer than the plan (detour 1.02, tool path 22.7 m in both); the extra task time (53 s vs about 31 s when nothing is in the way) is waiting, not detours. CSVs: `results/human_benchmark_*cart*_20261202_19*.csv`, `results/human_benchmark_yields_patience3_d0.20_fixed_20261202_190816.csv`.
 
 Planned next steps, each building on this module: more seeds and walking regions to test these differences, a small backward allowance for people who turn around, richer metrics and scenarios, then the same scenario for an RL policy.
 

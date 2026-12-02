@@ -175,6 +175,11 @@ def main(argv=None):
     rows = read_rows(paths)
     groups = group(rows)
     print(f"{len(rows)} runs from {len(paths)} files, {len(groups)} configurations\n")
+    for key, runs in groups.items():
+        seeds = [r["run"] for r in runs]
+        if len(seeds) != len(set(seeds)):
+            print(f"WARNING: {_label(key)} ({dict(zip(GROUP_KEYS, key))['layout']}) has repeated seeds: the same "
+                  "configuration was given twice (e.g. a re-run); counts include both copies.\n")
     print("Success and contact: k/n with 95 % Wilson interval. Task time: mean of successful runs (s), "
           "95 % bootstrap interval.\n")
     table = []
