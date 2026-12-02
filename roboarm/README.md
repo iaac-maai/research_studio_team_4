@@ -389,20 +389,20 @@ Replan vs stop with the patient person: 19 seeds only replan finishes, 1 only st
 
 The benchmark also records how far the arm really moves (`arm_travel_rad`, `tcp_travel_m`) and `detour_ratio` = arm travel / static plan length (1 = the plan as made).
 
-20 seeds, cart moving at random (seed = run + 1000), base 0.2 m, check every 0.5 s, MacBook, 2026-12-02:
+50 seeds (1–50; seeds 21–50 added in a second run, identical settings), cart moving at random (seed = run + 1000), base 0.2 m, check every 0.5 s, 90 s timeout, MacBook, 2026-12-02. Success and hits as k/n; in brackets the 95 % Wilson interval for success:
 
 | scene | reaction / margin | success | person contact while moving | cart hit while moving | task time (s) | detour ratio |
 |---|---|---|---|---|---|---|
-| cart only | none | 20/20 | – | **6/20** | 30.8 | 1.00 |
-| cart only | stop / fixed | 20/20 | – | 0/20 | 33.9 | 1.00 |
-| cart only | replan / fixed | 20/20 | – | 0/20 | 33.8 | 1.00 |
-| cart only | replan / directional | 20/20 | – | 0/20 | 37.5 | 1.02 |
-| cart + patient person | none | 20/20 | 14/20 | 6/20 | 30.8 | 1.00 |
-| cart + patient person | stop / fixed | 10/20 | 0/20 | 0/20 | 38.4 | 1.00 |
-| cart + patient person | **replan / fixed** | **16/20** | 0/20 | **1/20** | 58.8 | 1.06 |
-| cart + patient person | replan / directional | 11/20 | 0/20 | 0/20 | 71.4 | 1.12 |
+| cart only | none | 50/50 | – | **12/50** | 31.6 | 1.00 |
+| cart only | stop / fixed | 50/50 | – | 0/50 | 34.5 | 1.00 |
+| cart only | replan / fixed | 50/50 | – | 0/50 | 35.2 | 1.01 |
+| cart only | replan / directional | 50/50 | – | 0/50 | 38.3 | 1.01 |
+| cart + patient person | none | 50/50 | 34/50 | 12/50 | 31.6 | 1.00 |
+| cart + patient person | stop / fixed | 23/50 (33–60 %) | 0/50 | 0/50 | 40.0 | 1.00 |
+| cart + patient person | **replan / fixed** | **41/50 (69–90 %)** | 0/50 | **2/50** | 59.1 | 1.03 |
+| cart + patient person | replan / directional | 24/50 (35–61 %) | 0/50 | 0/50 | 71.9 | 1.08 |
 
-The cart alone is easy (it only crosses the way to A; stopping or replanning both avoid it at about +3 s). With the person as well, replanning still finishes more than stopping (16 vs 10, p = 0.11 with 20 seeds: not significant yet) but the fixed margin let the arm touch the cart once; the directional margin avoided it at the cost of fewer finished tasks. **Efficiency**: with the patient person alone (50 seeds), replanned paths are only 2 % longer than the plan (detour 1.02, tool path 22.7 m in both); the extra task time (53 s vs about 31 s when nothing is in the way) is waiting, not detours. CSVs: `results/human_benchmark_*cart*_20261202_19*.csv`, `results/human_benchmark_yields_patience3_d0.20_fixed_20261202_190816.csv`.
+The cart alone is easy (it only crosses the way to A; stopping or replanning both avoid it at about +3 to +7 s). With the person as well, replanning finishes clearly more tasks than stopping (41 vs 23; on the same seeds 21 finished only with replan, 3 only with stop, exact McNemar p < 0.001; with the first 20 seeds it was 16 vs 10, p = 0.11). But the fixed margin let the moving arm touch the cart in 2/50 runs: the cart never yields and can roll into the arm between two checks. The directional margin avoided every hit at the cost of fewer finished tasks (24/50). **Efficiency**: with the patient person alone (50 seeds), replanned paths are only 2 % longer than the plan (detour 1.02, tool path 22.7 m in both); the extra task time (53 s vs about 31 s when nothing is in the way) is waiting, not detours. CSVs: `results/human_benchmark_*cart*_20261202_19*.csv` (seeds 1–20) and `..._20261202_21*.csv` (seeds 21–50), `results/human_benchmark_yields_patience3_d0.20_fixed_20261202_190816.csv`.
 
 Planned next steps, each building on this module: more seeds and walking regions to test these differences, a small backward allowance for people who turn around, richer metrics and scenarios, then the same scenario for an RL policy.
 
