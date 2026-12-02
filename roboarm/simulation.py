@@ -82,6 +82,7 @@ class Simulation:
         self.human_moving_contact_time = 0.0   # ... of which the arm was moving (the unsafe case)
         self.human_wait_time = 0.0      # seconds a "yields" person waited for the robot
         self.mutual_wait_time = 0.0     # ... while the arm was also holding for the person (possible deadlock)
+        self.human_backoffs = 0         # times an impatient person backed off (HUMAN_PATIENCE)
         self.guard = HumanGuard(cfg.HUMAN_POLICY, np.random.default_rng(seed))
         if cfg.HUMAN_ENABLED:
             self.env.humans.append(default_human())
@@ -136,6 +137,7 @@ class Simulation:
         self.human_moving_contact_time = 0.0
         self.human_wait_time = 0.0
         self.mutual_wait_time = 0.0
+        self.human_backoffs = 0
         self.set_status(f"A person is walking near station B. Reaction: {self.guard.policy} (M to change); "
                         "a red person means contact.", "warn")
 
@@ -173,8 +175,12 @@ class Simulation:
         A "yields" person (Human.yields) checks the step they are about to take:
         if it would bring them closer than HUMAN_YIELD_DISTANCE to the robot AND
         closer than they are now, they wait on the spot for this frame instead
-        (their trajectory is paused, see Human.delay). They never step back: a
-        person standing still does not run away from an approaching arm.
+        (their trajectory is paused, see Human.delay). They never step back from
+        an approaching arm on their own.
+
+        Patience (HUMAN_PATIENCE seconds, None = wait forever): after waiting that
+        long in a row, the person backs off for HUMAN_BACK_OFF seconds, retracing
+        their own route (trajectory played in reverse), then carries on.
         """
         if dt > 0:
             for h in self.env.humans:
@@ -183,10 +189,24 @@ class Simulation:
                     continue
                 sa, sb, radii = self.robot.collision_parts(self.q[None], self.finger, self.held)
                 now = h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time)
+                step = 2 * dt if h.backing > 0 else 0.0        # backing off: trajectory time runs backwards
+                h.delay += step
                 ahead = h.clearance_to_capsules(sa[0], sb[0], radii, self.env.time + dt)
+                h.delay -= step
                 if ahead < cfg.HUMAN_YIELD_DISTANCE and ahead < now - 1e-9:
-                    h.delay += dt
+                    h.delay += dt                                # wait on the spot this frame
                     h.waiting = True
+                else:
+                    h.delay += step
+                if h.backing > 0:
+                    h.backing = max(0.0, h.backing - dt)
+                elif h.waiting:
+                    h.waited += dt
+                    if cfg.HUMAN_PATIENCE is not None and h.waited >= cfg.HUMAN_PATIENCE:
+                        h.backing, h.waited = cfg.HUMAN_BACK_OFF, 0.0
+                        self.human_backoffs += 1
+                else:
+                    h.waited = 0.0
             if any(h.waiting for h in self.env.humans):
                 self.human_wait_time += dt
                 if self.guard.holding:

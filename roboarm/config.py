@@ -94,6 +94,8 @@ HUMAN_BEHAVIOUR = "oblivious"  # "oblivious": walks into the arm if it is in the
                                # "yields": stops instead of stepping closer than HUMAN_YIELD_DISTANCE
                                # to the robot, then carries on (a real worker would not walk into it)
 HUMAN_YIELD_DISTANCE = 0.3     # m between the person's body and the robot at which a "yields" person waits
+HUMAN_PATIENCE = None          # s a "yields" person waits before backing off (None = waits forever, as before)
+HUMAN_BACK_OFF = 2.0           # s the person then walks back along their own route before trying again
 
 # How the robot reacts to the person while executing a plan (human_aware.py):
 #   "none"   ignore the person (contacts can happen)

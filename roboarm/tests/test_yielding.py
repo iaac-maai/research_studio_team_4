@@ -91,3 +91,31 @@ def test_waiting_person_counts_as_standing_for_the_margins():
     big = person.inflated(0.2)                            # safety shapes follow the waiting person
     assert big.delay == person.delay and big.waiting
     np.testing.assert_allclose(big.position(sim.env.time)[0], person.position(sim.env.time)[0])
+
+
+# --------------------------------------------------------------------------- patience
+def test_without_patience_the_person_waits_forever(monkeypatch):
+    monkeypatch.setattr(cfg, "HUMAN_PATIENCE", None)
+    sim = Simulation(seed=0)
+    person = towards_gripper(sim, yields=True)
+    sim.env.humans = [person]
+    walk(sim, 6.0)
+    assert person.waiting and sim.human_backoffs == 0
+
+
+def test_impatient_person_backs_off_then_tries_again(monkeypatch):
+    monkeypatch.setattr(cfg, "HUMAN_PATIENCE", 1.0)
+    monkeypatch.setattr(cfg, "HUMAN_BACK_OFF", 1.0)
+    sim = Simulation(seed=0)
+    person = towards_gripper(sim, yields=True)          # walks LEFT into the gripper at 1 m/s
+    sim.env.humans = [person]
+    walk(sim, 0.9)                                       # reaches the yield distance and starts waiting
+    walk(sim, 1.0)                                       # waits 1 s -> patience runs out
+    assert sim.human_backoffs == 1 and person.backing > 0
+    x_start_backing = person.position(sim.env.time)[0]
+    assert person.velocity(sim.env.time)[0] > 0          # now walking back to the right
+    walk(sim, 0.5)
+    assert person.position(sim.env.time)[0] > x_start_backing + 0.3
+    walk(sim, 2.5)                                       # back off ends, walks left again, waits again
+    assert sim.human_backoffs >= 2
+    assert sim.human_contact_time == 0.0                 # never touched the arm
