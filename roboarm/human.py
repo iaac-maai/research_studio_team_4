@@ -141,6 +141,11 @@ class Human:
     # change its shape. `waiting` is True during a frame spent waiting.
     delay: float = 0.0
     waiting: bool = False
+    # Patience (Simulation._advance_time, HUMAN_PATIENCE): seconds waited in a row,
+    # and seconds left to back off. While backing off, the trajectory plays in
+    # reverse (delay grows twice as fast as time), so the person retraces their route.
+    waited: float = 0.0
+    backing: float = 0.0
     _template: np.ndarray = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -159,8 +164,10 @@ class Human:
     def inflated(self, margin):
         """The same person with a body `margin` metres larger all around
         (used to keep a safety distance)."""
-        return Human(self.name, self.trajectory, self.height + 2 * margin, self.radius + margin,
+        twin = Human(self.name, self.trajectory, self.height + 2 * margin, self.radius + margin,
                      self.floor_y - margin, self.arc_points, self.yields, self.delay, self.waiting)
+        twin.waited, twin.backing = self.waited, self.backing
+        return twin
 
     def _x(self, t):
         """Position(s) along the floor at time(s) t, with the waiting delay applied."""
@@ -175,7 +182,8 @@ class Human:
         """(vx, vy) in m/s at time t (vy is always 0: the person walks on the floor)."""
         if self.waiting:
             return np.zeros(2)
-        return np.array([float(self.trajectory.vx(t - self.delay)), 0.0])
+        vx = float(self.trajectory.vx(t - self.delay))
+        return np.array([-vx if self.backing > 0 else vx, 0.0])
 
     def speed(self, t):
         return abs(float(self.velocity(t)[0]))

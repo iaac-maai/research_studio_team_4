@@ -12,6 +12,7 @@ not finished within --timeout simulated seconds.
     python human_benchmark.py --margin-mode speed   # separation grows with the person's speed
     python human_benchmark.py --layout ../roboarm_mujoco/environments/easy.csv   # a team layout CSV
     python human_benchmark.py --person yields       # the person stops before walking into the arm
+    python human_benchmark.py --person yields --patience 3   # ... and backs off after waiting 3 s
 
 Columns (per run, saved to a NEW file every time, so earlier results are never
 overwritten: results/human_benchmark[_<layout>][_yields][_walk]_d<distance>_<margin mode>_<date>_<time>.csv):
@@ -44,7 +45,7 @@ import config as cfg
 
 FIELDS = ["layout", "person", "pattern", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
           "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
-          "replan_compute_s", "person_wait_s", "mutual_wait_s"]
+          "replan_compute_s", "person_wait_s", "mutual_wait_s", "patience_s", "backoffs"]
 
 
 def load_layout_env(path):
@@ -75,7 +76,8 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None):
             "contact_s": sim.human_contact_time, "moving_contact_s": sim.human_moving_contact_time,
             "stops": st["stops"], "stopped_s": st["stopped_s"], "replans": st["replans"],
             "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"],
-            "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time}
+            "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time,
+            "patience_s": cfg.HUMAN_PATIENCE if cfg.HUMAN_PATIENCE is not None else "", "backoffs": sim.human_backoffs}
 
 
 def summarise(rows, policies):
@@ -114,6 +116,8 @@ def main(argv=None):
                         help="team layout CSV (default: the scene in config.py); the person walks in HUMAN_REGION")
     parser.add_argument("--person", choices=["oblivious", "yields"], default=cfg.HUMAN_BEHAVIOUR,
                         help="oblivious: walks into the arm; yields: waits HUMAN_YIELD_DISTANCE away from it")
+    parser.add_argument("--patience", type=float, default=None,
+                        help="with --person yields: seconds waited before backing off (default: waits forever)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -123,6 +127,7 @@ def main(argv=None):
     cfg.HUMAN_MARGIN_MODE = args.margin_mode
     cfg.PREDICTION_MODEL = args.prediction_model
     cfg.HUMAN_BEHAVIOUR = args.person
+    cfg.HUMAN_PATIENCE = args.patience
     from simulation import Simulation
     env = load_layout_env(args.layout) if args.layout else None
     layout_name = Path(args.layout).stem if args.layout else "config"
@@ -151,6 +156,7 @@ def main(argv=None):
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
     mode_tag = args.margin_mode + (f"-{args.prediction_model}" if args.margin_mode == "predicted" else "")
     tag = ((f"_{layout_name}" if args.layout else "") + ("_yields" if args.person == "yields" else "")
+           + (f"_patience{args.patience:g}" if args.patience is not None else "")
            + ("_walk" if args.pattern == "walk" else ""))
     out = args.out or os.path.join("results",
                                    f"human_benchmark{tag}_d{args.distance:.2f}_{mode_tag}_{stamp}.csv")
