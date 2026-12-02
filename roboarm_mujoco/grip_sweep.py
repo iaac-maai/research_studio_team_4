@@ -14,6 +14,11 @@ Physics reference: the box (1 kg, 9.81 N) is held by two fingers with
 friction 1.0, so standing still it needs 2 x 1.0 x F > 9.81 N, i.e.
 F > ~4.9 N per finger. Moving adds inertial forces.
 
+Speed note: RobotSim.step() limits every joint to 2 rad/s (0.04 rad per step,
+since 2026-12-02). With JOINT_SPEED 0.9 rad/s, speed factors above ~x2.2 are
+capped at 2 rad/s. The sweeps saved on 2026-11-28 ran before that limit, so their
+x3 column moved at 2.7 rad/s.
+
 Saves a NEW file every time: roboarm_mujoco/results/grip_sweep_<date>_<time>.csv
 Units: N, x JOINT_SPEED (rad/s), metres, seconds.
 """
