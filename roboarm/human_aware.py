@@ -44,7 +44,7 @@ from collision import CollisionChecker
 from planner import PlanningProblem, make_planner, shortcut_path
 
 POLICIES = ("none", "stop", "replan")
-MARGIN_MODES = ("fixed", "speed", "directional")
+MARGIN_MODES = ("fixed", "speed", "directional", "predicted")
 
 
 def safety_margin(human, t, base, mode=None, reaction_time=None, max_margin=None):
@@ -61,7 +61,7 @@ def safety_margin(human, t, base, mode=None, reaction_time=None, max_margin=None
     The cap never makes the margin smaller than `base`.
     """
     mode = cfg.HUMAN_MARGIN_MODE if mode is None else mode
-    if mode in ("fixed", "directional"):
+    if mode in ("fixed", "directional", "predicted"):
         return float(base)
     if mode == "speed":
         reaction_time = cfg.HUMAN_REACTION_TIME if reaction_time is None else reaction_time
@@ -88,15 +88,29 @@ def forward_extension(human, t, base, mode=None, reaction_time=None, max_margin=
     return float(np.sign(vx) * length)
 
 
+def _swept_body(human, t, base):
+    """(body, dx): the body to keep clear at time t is `body` swept dx metres along
+    the floor. Directional: the person swept ahead. Predicted: a stand-in body at
+    the low end of the predicted range, swept to its high end. Otherwise dx = 0."""
+    if cfg.HUMAN_MARGIN_MODE == "predicted":
+        from human import Human, Trajectory
+        from prediction import predicted_interval
+        lo, hi = predicted_interval(human, t)
+        stand_in = Human(human.name, Trajectory([0.0, 1.0], [lo, lo]), human.height, human.radius,
+                         human.floor_y, human.arc_points)
+        return stand_in, hi - lo
+    return human, forward_extension(human, t, base)
+
+
 class _SafetyShape:
     """The area to keep the robot out of, for one person at one instant: the body
-    inflated by safety_margin and swept by forward_extension. Has the `name` and
+    swept as _swept_body says, inflated by safety_margin. Has the `name` and
     `polygon(t)` that Environment.collision_polygons expects of a person."""
 
     def __init__(self, human, t, base):
         self.name = human.name
-        self._poly = human.inflated(safety_margin(human, t, base)).polygon_swept(
-            t, forward_extension(human, t, base))
+        body, dx = _swept_body(human, t, base)
+        self._poly = body.inflated(safety_margin(human, t, base)).polygon_swept(t, dx)
 
     def polygon(self, t=None):
         return self._poly
@@ -111,8 +125,8 @@ def safety_gap(human, t, base, seg_a, seg_b, radii):
     """How much farther than required the robot capsules are from the person:
     (distance to the body, swept ahead in directional mode) - safety_margin.
     Negative = closer than allowed."""
-    dx = forward_extension(human, t, base)
-    return human.clearance_swept(seg_a, seg_b, radii, t, dx) - safety_margin(human, t, base)
+    body, dx = _swept_body(human, t, base)
+    return body.clearance_swept(seg_a, seg_b, radii, t, dx) - safety_margin(human, t, base)
 
 
 class _PersonScene:
