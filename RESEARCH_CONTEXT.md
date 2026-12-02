@@ -54,8 +54,10 @@ Out of scope for now:
 - Real human sensing (cameras, tracking) and recognising a worker's
   intentions or tasks; the simulated person's past positions stand in for
   a sensor.
-- Worker personalisation and construction-task modelling beyond the
-  drywall scenario.
+- A full drywall-assembly scenario (worker tasks, board stock, wall):
+  the professors asked (2026-12-02) to stay with the A-to-B task, which
+  is complex enough. Drywall assembly remains the motivation only.
+- Worker personalisation and construction-task modelling.
 
 ## Methodology
 
@@ -134,7 +136,7 @@ before being treated as validated research results.
 ## Next steps
 
 Work is split by owner (see the team's prompts); Emma merges pull requests.
-1. Emma: motion prediction, person "patience", drywall scenario.
+1. Emma: motion prediction (evaluation, then use in replanning), person "patience".
 2. Amelia: UR10e profile without elbow flips, URSim on a lab PC, gripper,
    lab safety configuration.
 3. Karthik: contract test, analysis of results with confidence intervals,
