@@ -1,0 +1,18 @@
+#{"t_start": 1796289813.9621828, "env_id": "None"}
+r,l,t,layout,outcome,is_success,steps
+-10.587009,64,2.023782,cluttered,collision,False,64
+-10.237884,19,2.049712,one_obstacle,collision,False,19
+-11.362453,102,2.16463,one_obstacle,collision,False,102
+-2.047404,200,2.348595,one_obstacle,timeout,False,200
+-2.248111,200,2.522352,easy,timeout,False,200
+-1.673069,200,2.747182,easy,timeout,False,200
+-10.987212,84,2.939133,cluttered,collision,False,84
+-11.061188,105,3.155566,one_obstacle,collision,False,105
+-1.169254,200,3.53363,easy,timeout,False,200
+-10.756102,52,3.663522,cluttered,collision,False,52
+-10.040126,2,3.674537,one_obstacle,collision,False,2
+-2.533672,200,4.004238,easy,timeout,False,200
+-2.422844,200,4.330639,one_obstacle,timeout,False,200
+-11.833033,159,4.670884,cluttered,collision,False,159
+-10.051999,6,4.69442,cluttered,collision,False,6
+-2.232973,200,4.987155,easy,timeout,False,200
