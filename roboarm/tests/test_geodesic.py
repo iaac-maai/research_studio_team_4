@@ -60,6 +60,43 @@ def test_unconnected_cells_have_infinite_distance():
         assert np.isfinite(d[src]) and np.isinf(d[other])
 
 
+def test_prefactored_solver_answers_many_goals_like_a_fresh_one():
+    """One HeatSolver (factorised once) asked for several goals gives the same maps as
+    building everything from scratch for each goal: moving the goal is only substitutions."""
+    grid, free, a, b, _ = _wall_world()
+    solver = g.HeatSolver(grid, free)
+    for goal in (a, b, np.ravel_multi_index((20, 39), grid.shape)):
+        fresh = g.heat_distance(grid, free, np.array([goal]))
+        reused = solver.distance(np.array([goal]))
+        assert np.array_equal(np.isinf(fresh), np.isinf(reused))
+        assert np.allclose(fresh[np.isfinite(fresh)], reused[np.isfinite(reused)], atol=1e-9)
+        assert reused[goal] == pytest.approx(0.0, abs=1e-9)
+    assert solver.queries == 3
+
+
+def test_prefactored_solver_with_two_goals_and_two_regions():
+    grid = g.Grid([0.0, 0.0], [1.0, 1.0], 0.05)
+    pts = grid.points()
+    free = np.abs(pts[:, 0] - 0.5) > 0.06           # a full wall: two separate halves
+    left = np.ravel_multi_index((2, 2), grid.shape)
+    left2 = np.ravel_multi_index((2, 18), grid.shape)
+    right = np.ravel_multi_index((18, 2), grid.shape)
+    solver = g.HeatSolver(grid, free)
+    assert solver.n_regions == 2
+    d = solver.distance(np.array([left, left2]))
+    assert np.isinf(d[right]) and min(d[left], d[left2]) == pytest.approx(0.0, abs=1e-9)
+    near2 = np.ravel_multi_index((2, 16), grid.shape)  # 0.1 from the 2nd goal, 0.7 from the 1st
+    assert d[near2] == pytest.approx(0.1, abs=0.05)      # distance to the NEAREST goal
+    d = solver.distance(np.array([right]))           # same factorisation, other region
+    assert d[right] == pytest.approx(0.0, abs=1e-9) and np.isinf(d[left])
+
+
+def test_prefactored_solver_rejects_a_blocked_goal():
+    grid, free, *_ = _wall_world()
+    with pytest.raises(ValueError):
+        g.HeatSolver(grid, free).distance(np.array([np.flatnonzero(~free)[0]]))
+
+
 class _WallChecker:
     """2D toy world for the planner: a wall at x = 0.5 for y < `top`, kept `margin` away."""
 

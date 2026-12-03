@@ -102,77 +102,128 @@ def grid_free(checker, grid, extra):
 # --------------------------------------------------------------------------- #
 # Distance maps
 # --------------------------------------------------------------------------- #
+class HeatSolver:
+    """The heat method with its two matrices factorised ONCE for a fixed set of free cells.
+
+    Both linear systems of the heat method depend only on which cells are free,
+    not on where the goal is (Crane et al. 2013, section 3.2: "prefactorization"):
+
+      (1) heat flow       (I - t L) u = delta_goal
+      (3) Poisson         L phi = div X
+
+    So the expensive part (an LU factorisation of each matrix) is done here, in the
+    constructor, and every call to distance(goal) only does cheap forward and back
+    substitutions. A goal that moves while the obstacles stay put costs little; an
+    obstacle that moves changes the free cells, so a new HeatSolver is needed.
+
+    Poisson is solved with "no flux" (Neumann) conditions everywhere, so its matrix
+    does not depend on the goal either: phi is then only known up to a constant per
+    connected free region, so one cell per region is pinned to 0 (an "anchor") and,
+    after solving, phi is shifted so the closest goal cell of each region reads 0.
+    """
+
+    def __init__(self, grid, free, t_factor=1.0):
+        import scipy.sparse as sp
+        from scipy.sparse.csgraph import connected_components
+        from scipy.sparse.linalg import splu
+
+        t0 = time.perf_counter()
+        self.grid, self.free = grid, np.asarray(free, bool)
+        h, n = grid.h, len(grid.shape)
+        self.cells = np.flatnonzero(self.free)
+        m = self.m = len(self.cells)
+        self.local = np.full(grid.size, -1)
+        self.local[self.cells] = np.arange(m)
+
+        # face neighbours between free cells (local indices) and the axis they differ in
+        i, j, _ = grid.neighbour_pairs(_half_offsets(n, diagonal=False), self.free)
+        li, lj = self.local[i], self.local[j]
+        coords = np.stack(np.unravel_index(self.cells, grid.shape), axis=-1)
+        self.face_i, self.face_j = li, lj
+        self.face_axis = np.argmax(np.abs(coords[lj] - coords[li]), axis=1)
+
+        A = sp.coo_matrix((np.ones(len(li)), (li, lj)), shape=(m, m)).tocsr()
+        A = A + A.T                                              # adjacency of free cells
+        deg = np.asarray(A.sum(axis=1)).ravel()
+        L = ((A - sp.diags(deg)) / h ** 2).tocsc()               # graph Laplacian; obstacles = no flux
+        self.n_regions, self.region = connected_components(A, directed=False)
+
+        # neighbour of every cell one step up / down each axis (-1 = blocked or off the grid)
+        shape = np.array(grid.shape)
+        self.up = np.full((n, m), -1)
+        self.down = np.full((n, m), -1)
+        for a in range(n):
+            for sign, out in ((1, self.up), (-1, self.down)):
+                c = coords.copy()
+                c[:, a] += sign
+                inside = np.all((c >= 0) & (c < shape), axis=1)
+                flat = np.ravel_multi_index(tuple(c[inside].T), grid.shape)
+                out[a, inside] = self.local[flat]
+
+        # (1) heat flow matrix, (3) Poisson matrix with one anchor cell per region removed
+        self.t = t_factor * h ** 2
+        self._heat = splu((sp.identity(m, format="csc") - self.t * L).tocsc())
+        anchors = np.unique(self.region, return_index=True)[1]
+        self.rest = np.setdiff1d(np.arange(m), anchors)
+        self._poisson = splu((-L[self.rest][:, self.rest]).tocsc()) if len(self.rest) else None
+        self.build_time = time.perf_counter() - t0
+        self.queries = 0
+
+    def distance(self, sources):
+        """Geodesic distance from `sources` (flat cell indices of the grid) to every free
+        cell. Returns an array of grid.size, +inf where a cell is blocked or not
+        connected to any source. Only substitutions: the matrices are already factorised."""
+        h, n, m = self.grid.h, len(self.grid.shape), self.m
+        src = self.local[np.asarray(sources, int)]
+        if np.any(src < 0):
+            raise ValueError("every source must be a free cell")
+        self.queries += 1
+
+        # (1) let heat flow from the sources for a short time t
+        delta = np.zeros(m)
+        delta[src] = 1.0
+        u = self._heat.solve(delta)
+
+        # (2) keep only the direction: X = -grad u / |grad u| (central differences where possible)
+        grad = np.zeros((m, n))
+        for a in range(n):
+            nu, nd = self.up[a], self.down[a]
+            hu, hd = nu >= 0, nd >= 0
+            both, only_u, only_d = hu & hd, hu & ~hd, hd & ~hu
+            grad[both, a] = (u[nu[both]] - u[nd[both]]) / (2 * h)
+            grad[only_u, a] = (u[nu[only_u]] - u[only_u]) / h
+            grad[only_d, a] = (u[only_d] - u[nd[only_d]]) / h
+        norm = np.linalg.norm(grad, axis=1)
+        X = np.zeros_like(grad)
+        ok = norm > 0
+        X[ok] = -grad[ok] / norm[ok, None]
+
+        # (3) divergence of X (flux through the faces shared by two free cells), then L phi = div X
+        fi, fj, ax = self.face_i, self.face_j, self.face_axis
+        flux = 0.5 * (X[fi, ax] + X[fj, ax]) / h                 # X . n on the face from i to j
+        div = np.zeros(m)
+        np.add.at(div, fi, flux)
+        np.add.at(div, fj, -flux)
+        phi = np.zeros(m)
+        if self._poisson is not None:
+            phi[self.rest] = self._poisson.solve(-div[self.rest])
+
+        # shift each region so its closest source reads 0; regions without a source -> inf
+        out_local = np.full(m, np.inf)
+        for r in np.unique(self.region[src]):
+            in_r = self.region == r
+            out_local[in_r] = phi[in_r] - phi[src[self.region[src] == r]].min()
+        out = np.full(self.grid.size, np.inf)
+        out[self.cells] = out_local
+        return out
+
+
 def heat_distance(grid, free, sources, t_factor=1.0):
     """Approximate geodesic distance from `sources` (flat cell indices) to every
     free cell connected to them, by the heat method. Returns an array of grid.size
-    with +inf where a cell is blocked or not connected."""
-    import scipy.sparse as sp
-    from scipy.sparse.csgraph import connected_components
-    from scipy.sparse.linalg import spsolve
-
-    h, n = grid.h, len(grid.shape)
-    i, j, _ = grid.neighbour_pairs(_half_offsets(n, diagonal=False), free)
-    A = sp.coo_matrix((np.ones(len(i)), (i, j)), shape=(grid.size, grid.size)).tocsr()
-    A = A + A.T
-    _, label = connected_components(A, directed=False)
-    keep = free & np.isin(label, label[sources])                 # the free region the goal is in
-    cells = np.flatnonzero(keep)
-    local = np.full(grid.size, -1)
-    local[cells] = np.arange(len(cells))
-    A = A[cells][:, cells]
-    deg = np.asarray(A.sum(axis=1)).ravel()
-    L = (A - sp.diags(deg)) / h ** 2                             # graph Laplacian; obstacles = no flux (Neumann)
-    m = len(cells)
-    src = local[sources]
-
-    # (1) heat flow for time t from the sources: (I - t L) u = delta
-    t = t_factor * h ** 2
-    delta = np.zeros(m)
-    delta[src] = 1.0
-    u = spsolve((sp.identity(m) - t * L).tocsc(), delta)
-
-    # (2) normalised direction field X = -grad u / |grad u| (central differences where possible)
-    grad = np.zeros((m, n))
-    coords = np.stack(np.unravel_index(cells, grid.shape), axis=-1)
-    for a in range(n):
-        step = np.zeros(n, int)
-        step[a] = 1
-        up, down = coords + step, coords - step
-        def neighbour(c):
-            inside = np.all((c >= 0) & (c < np.array(grid.shape)), axis=1)
-            flat = np.full(m, -1)
-            flat[inside] = np.ravel_multi_index(tuple(c[inside].T), grid.shape)
-            nb = np.full(m, -1)
-            ok = flat >= 0
-            nb[ok] = local[flat[ok]]
-            return nb
-        nu, nd = neighbour(up), neighbour(down)
-        hu, hd = nu >= 0, nd >= 0
-        both = hu & hd
-        grad[both, a] = (u[nu[both]] - u[nd[both]]) / (2 * h)
-        only_u, only_d = hu & ~hd, hd & ~hu
-        grad[only_u, a] = (u[nu[only_u]] - u[only_u]) / h
-        grad[only_d, a] = (u[only_d] - u[nd[only_d]]) / h
-    norm = np.linalg.norm(grad, axis=1)
-    X = np.zeros_like(grad)
-    ok = norm > 0
-    X[ok] = -grad[ok] / norm[ok, None]
-
-    # (3) divergence of X (flux through the faces shared by two free cells), then L phi = div X
-    div = np.zeros(m)
-    li, lj, _ = grid.neighbour_pairs(_half_offsets(n, diagonal=False), keep)
-    li, lj = local[li], local[lj]
-    axis = np.argmax(np.abs(coords[lj] - coords[li]), axis=1)
-    flux = 0.5 * (X[li, axis] + X[lj, axis]) / h                # X . n on the face from i to j
-    np.add.at(div, li, flux)
-    np.add.at(div, lj, -flux)
-    # phi = 0 at the sources (Dirichlet), solve -L phi = -div on the rest
-    rest = np.setdiff1d(np.arange(m), src)
-    phi = np.zeros(m)
-    phi[rest] = spsolve((-L[rest][:, rest]).tocsc(), -div[rest])
-    out = np.full(grid.size, np.inf)
-    out[cells] = phi
-    return out
+    with +inf where a cell is blocked or not connected. One-off use: builds a
+    HeatSolver (two factorisations) and asks it once."""
+    return HeatSolver(grid, free, t_factor).distance(sources)
 
 
 def dijkstra_distance(grid, free, sources):
