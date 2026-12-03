@@ -151,6 +151,8 @@ GEODESIC_METHOD = "heat"          # "heat" (Crane et al. 2013) or "dijkstra" (ex
 GEODESIC_CELL_RAD = 0.08          # grid cell (rad) on every joint axis: 40 x 66 x 66 cells for this arm
 GEODESIC_EXTRA_MARGINS = (0.02, 0.05, 0.10)  # m of clearance grid cells need ABOVE the checker's margin,
                                              # tried in turn until the path is valid (see geodesic.py)
+GEODESIC_CACHE_SIZE = 4           # scenes (free cells + factorised heat matrices) one planner remembers;
+                                  # 0 = map the free cells again for every query
 RRT_STEP_SIZE = 0.30              # max joint-space distance of one tree extension (rad)
 MAX_ITERATIONS = 15000            # samples per RRT-Connect query
 ITERATION_SLIDER_RANGE = (200, 20000)

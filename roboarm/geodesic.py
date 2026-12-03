@@ -39,6 +39,7 @@ Limits (stated in the README):
 Needs scipy (sparse matrices, linear solvers and Dijkstra).
 """
 import itertools
+from collections import OrderedDict
 import time
 
 import numpy as np
@@ -85,6 +86,31 @@ def _half_offsets(n, diagonal):
         return [tuple(int(k == a) for k in range(n)) for a in range(n)]
     offs = [o for o in itertools.product((-1, 0, 1), repeat=n) if any(o)]
     return [o for o in offs if next(x for x in o if x) > 0]
+
+
+def scene_key(checker, grid, extra):
+    """Fingerprint of everything that decides which grid cells are free: the robot's
+    geometry and limits, the obstacles, the held object, the gripper opening, the
+    margins and the grid. Two queries with the same key see exactly the same free
+    cells. None if the checker does not expose these values (then nothing is cached)."""
+    import hashlib
+    try:
+        robot = checker.robot
+        held = checker.held
+        parts = [robot.base, robot.lengths, robot.radii, robot.lower, robot.upper,
+                 [robot.wrist_offset, robot.tcp_offset, robot.finger_length, robot.finger_radius,
+                  robot.palm_radius, checker.finger_offset, checker.margin, float(extra), grid.h],
+                 grid.lower, grid.shape, checker.edge_a, checker.edge_b, checker.ignore, checker.pairs]
+        if held is not None:
+            parts += [held.half_size, held.rel_pos, [held.rel_angle]]
+    except AttributeError:
+        return None
+    digest = hashlib.sha1()
+    for p in parts:
+        a = np.ascontiguousarray(np.asarray(p, float))
+        digest.update(str(a.shape).encode())
+        digest.update(a.tobytes())
+    return digest.hexdigest()
 
 
 def grid_free(checker, grid, extra):
@@ -276,7 +302,33 @@ class GeodesicPlanner(MotionPlanner):
         self.cell = float(cell or cfg.GEODESIC_CELL_RAD)
         self.name = f"Geodesic ({self.method}, {self.cell:g} rad grid)"
         # summed over every query of this planner: time to map free cells vs to build the distance map
-        self.stats = {"grid_time_s": 0.0, "map_time_s": 0.0, "grid_builds": 0}
+        self.stats = {"grid_time_s": 0.0, "map_time_s": 0.0, "grid_builds": 0, "cache_hits": 0}
+        # Scenes already mapped BY THIS PLANNER (scene_key -> free cells and, for heat, the
+        # factorised HeatSolver), most recently used last. Kept per planner, not shared, so a
+        # new planner (e.g. each benchmark run) always starts cold and is timed fairly.
+        self.cache_size = int(cfg.GEODESIC_CACHE_SIZE)
+        self._cache = OrderedDict()
+
+    def _scene(self, checker, grid, extra):
+        """Free cells (and a lazily built HeatSolver slot) for this scene, from the cache
+        if the same scene was mapped before."""
+        key = scene_key(checker, grid, extra) if self.cache_size > 0 else None
+        if key is not None and key in self._cache:
+            self._cache.move_to_end(key)
+            self.stats["cache_hits"] += 1
+            return self._cache[key]
+        t0 = time.perf_counter()
+        entry = {"free": grid_free(checker, grid, extra), "solver": None}
+        self.stats["grid_time_s"] += time.perf_counter() - t0
+        self.stats["grid_builds"] += 1
+        if key is not None:
+            self._cache[key] = entry
+            while len(self._cache) > self.cache_size:
+                self._cache.popitem(last=False)
+        return entry
+
+    def clear_cache(self):
+        self._cache.clear()
 
     def _attach(self, q, grid, free, reach, problem, k=200):
         """The nearest free grid cell in `reach` that the straight edge from q can reach."""
@@ -312,10 +364,8 @@ class GeodesicPlanner(MotionPlanner):
 
     def _plan_on_grid(self, start, goals, goal_ids, problem, grid, extra):
         fail = lambda msg, nodes=0: PlannerResult(False, [], msg, grid.size, nodes)
-        t0 = time.perf_counter()
-        free = grid_free(problem.checker, grid, extra)
-        self.stats["grid_time_s"] += time.perf_counter() - t0
-        self.stats["grid_builds"] += 1
+        scene = self._scene(problem.checker, grid, extra)
+        free = scene["free"]
         n_free = int(free.sum())
         if problem.cancelled():
             return fail("Planning cancelled.", n_free)
@@ -334,7 +384,9 @@ class GeodesicPlanner(MotionPlanner):
 
         t0 = time.perf_counter()
         if self.method == "heat":
-            dist = heat_distance(grid, free, sources)
+            if scene["solver"] is None:                           # factorise once per scene
+                scene["solver"] = HeatSolver(grid, free)
+            dist = scene["solver"].distance(sources)
         else:
             dist = dijkstra_distance(grid, free, sources)
         self.stats["map_time_s"] += time.perf_counter() - t0

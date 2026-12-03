@@ -154,6 +154,66 @@ def test_factory_and_extra_margin_is_restored():
     assert checker.margin == 0.02                   # the margin is only raised during the call
 
 
+def _default_scene():
+    from collision import CollisionChecker
+    from environment import Environment
+    from robot import PlanarArm
+    robot, env = PlanarArm(), Environment.default()
+    return robot, env, lambda **kw: CollisionChecker(robot, env, margin=cfg.PLANNING_MARGIN, **kw)
+
+
+def test_scene_key_changes_exactly_when_the_free_cells_can_change():
+    from robot import HeldObject
+    robot, env, checker = _default_scene()
+    grid = g.Grid(robot.lower, robot.upper, 0.2)
+    key = g.scene_key(checker(), grid, 0.02)
+    assert key is not None and key == g.scene_key(checker(), grid, 0.02)     # same scene, new checker
+    assert key != g.scene_key(checker(), grid, 0.05)                         # other extra margin
+    assert key != g.scene_key(checker(), g.Grid(robot.lower, robot.upper, 0.1), 0.02)
+    held = HeldObject((0.1, 0.1), np.array([0.2, 0.0]), 0.0)
+    assert key != g.scene_key(checker(held=held), grid, 0.02)               # carrying the box
+    movable = next(i for i, o in enumerate(env.obstacles) if o.movable)
+    env.move_obstacle(movable, (0.1, 0.0))
+    assert key != g.scene_key(checker(), grid, 0.02)                         # an obstacle was dragged
+    robot.set_link_length(0, robot.lengths[0] + 0.1)
+    assert g.scene_key(checker(), grid, 0.02) != key                         # link length slider
+    assert g.scene_key(_WallChecker(top=0.7), grid, 0.02) is None            # unknown checker: no cache
+
+
+@pytest.mark.parametrize("method", ["heat", "dijkstra"])
+def test_second_query_in_the_same_scene_reuses_the_map(method):
+    """Two queries in an unchanged scene: the free cells are mapped once and (heat) the
+    matrices are factorised once; the paths equal those of a planner without a cache."""
+    robot, env, checker = _default_scene()
+    problem = PlanningProblem(checker(), robot.lower, robot.upper)
+    start = np.radians(cfg.HOME_CONFIG_DEG[:3])
+    goals = [start + np.radians([20.0, -20.0, 0.0]), start + np.radians([30.0, 0.0, 0.0])]
+    assert all(problem.is_valid(q) for q in goals)
+    cached = g.GeodesicPlanner(method, extras=(0.02,))
+    fresh = g.GeodesicPlanner(method, extras=(0.02,))
+    fresh.cache_size = 0
+    for q in goals:
+        a = cached.plan(start, [q], problem)
+        b = fresh.plan(start, [q], problem)
+        assert a.success and b.success, (a.message, b.message)
+        assert np.allclose(np.array(a.path), np.array(b.path))
+    assert cached.stats["grid_builds"] == 1 and cached.stats["cache_hits"] == 1
+    assert fresh.stats["grid_builds"] == 2 and fresh.stats["cache_hits"] == 0
+    if method == "heat":
+        (entry,) = cached._cache.values()
+        assert entry["solver"].queries == 2
+
+
+def test_cache_forgets_the_oldest_scene():
+    robot, env, checker = _default_scene()
+    planner = g.GeodesicPlanner("dijkstra")
+    planner.cache_size = 2
+    grid = g.Grid(robot.lower, robot.upper, 0.2)
+    for extra in (0.02, 0.05, 0.10, 0.02):
+        planner._scene(checker(), grid, extra)
+    assert planner.stats["grid_builds"] == 4 and len(planner._cache) == 2   # 0.02 was evicted, then rebuilt
+
+
 def test_pick_and_place_with_the_geodesic_planner():
     """End to end on the default scene with the default grid (about 10 s). A coarser
     0.1 rad grid fails here: its steps cut through the safety margin."""
