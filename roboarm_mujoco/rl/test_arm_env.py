@@ -116,3 +116,39 @@ def test_every_layout_gives_a_task(name):
     env = ReachEnv(arm_env.EASY.with_name(f"{name}.csv"))
     obs, _ = env.reset(seed=1000)
     assert obs.shape == (12,) and np.all(np.isfinite(obs))
+
+
+# ------------------------------------------------------------ sensors and several layouts
+def test_sensors_add_18_numbers_and_change_nothing_else():
+    cluttered = arm_env.EASY.with_name("cluttered.csv")
+    blind, seeing = ReachEnv(cluttered), ReachEnv(cluttered, sensors=True)
+    check_env(seeing, skip_render_check=True)
+    a, b = blind.reset(seed=5000), seeing.reset(seed=5000)
+    np.testing.assert_array_equal(a[1]["q_goal"], b[1]["q_goal"])
+    assert b[0].shape == (30,)
+    np.testing.assert_array_equal(a[0], b[0][:12])
+    np.testing.assert_array_equal(b[0][12:], seeing.backend.sense().ravel().astype(np.float32))
+    a, b = blind.step([0.5, 0.5, 0.5]), seeing.step([0.5, 0.5, 0.5])
+    np.testing.assert_array_equal(a[0], b[0][:12])
+    assert a[1:4] == b[1:4]
+
+
+def test_several_layouts_are_mixed_and_repeatable():
+    files = [arm_env.EASY.with_name(f"{n}.csv") for n in ("easy", "one_obstacle", "cluttered")]
+    def names():
+        env = ReachEnv(files)
+        out = [env.reset(seed=s)[1]["layout"] for s in range(30)]
+        assert arm_env.is_free(env.backend, env.q_goal)
+        return out
+    a = names()
+    assert a == names() and set(a) == {"easy", "one_obstacle", "cluttered"}
+    with pytest.raises(ValueError):
+        ReachEnv(files).reset(options={"q_start": [0, 0, 0], "q_goal": [0, 0, 0]})
+
+
+def test_backend_without_sensors_is_refused():
+    class Plain:
+        def reset(self, **_):
+            pass
+    with pytest.raises(ValueError, match="sensors"):
+        ReachEnv(backend=Plain(), sensors=True)

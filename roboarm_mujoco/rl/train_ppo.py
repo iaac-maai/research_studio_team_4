@@ -5,12 +5,17 @@ From the repository root:
     python -m roboarm_mujoco.rl.train_ppo --steps 2048 --seed 0 --label smoke     # does it run?
     python -m roboarm_mujoco.rl.train_ppo --steps 200000 --seed 0                 # pipeline check
 
-Every run makes a new folder rl/results/ppo_<label>_<layout>_seed<seed>_<date>_<time>/ with
+With and without distance sensors, same layouts, steps and seed:
+
+    python -m roboarm_mujoco.rl.train_ppo --steps 1000000 --seed 0 --label split2 --layouts easy,one_obstacle,cluttered
+    python -m roboarm_mujoco.rl.train_ppo --steps 1000000 --seed 0 --label split2 --layouts easy,one_obstacle,cluttered --sensors
+
+Every run makes a new folder rl/results/ppo_<label>[_sensors]_<layouts>_seed<seed>_<date>_<time>/ with
     config.json          settings, seeds, versions, git commit, hardware, training time
     training.monitor.csv one row per training episode (the learning curve)
     model.zip            the trained policy
-    eval_episodes.csv    one row per evaluation task (seeds 1000-1099), for the
-                         trained policy ("ppo") and for going straight to the goal
+    eval_episodes.csv    one row per training layout and evaluation task (seeds 1000-1099), for the
+                         trained policy ("ppo", or "ppo_sensors") and for going straight to the goal
                          ("straight", no learning) on the same tasks
 
 PPO uses the stable-baselines3 default settings: nothing is tuned yet.
@@ -47,18 +52,26 @@ def git(*args):
         return "unknown"
 
 
+def layout_path(name):
+    return arm_env.EASY.with_name(f"{name}.csv")
+
+
+def method_name(sensors):
+    return "ppo_sensors" if sensors else "ppo"
+
+
 def describe(args):
     """Everything needed to repeat the run."""
     # New (untracked) files count too, but only code and layouts: not results.
     changes = git("status", "--porcelain", "--untracked-files=all", "--",
                   ":/*.py", ":/roboarm_mujoco/environments/*.csv")
     return {
-        "method": "ppo", "label": args.label, "backend": "kinematic", "layout": Path(args.layout).name,
+        "method": method_name(args.sensors), "label": args.label, "backend": "kinematic", "layouts": args.layouts, "sensors": args.sensors,
         "training_seed": args.seed, "requested_steps": args.steps,
         "eval_seeds": [EVAL_SEEDS.start, EVAL_SEEDS.stop - 1],
         "git_commit": git("rev-parse", "HEAD"),
         "uncommitted_changes": changes if changes == "unknown" else bool(changes),
-        "env": {k: getattr(arm_env, k) for k in ("TOLERANCE", "MAX_STEPS", "MAX_STEP", "GOAL_SCALE", "PROGRESS", "STEP_COST",
+        "env": {k: getattr(arm_env, k) for k in ("TOLERANCE", "MAX_STEPS", "MAX_STEP", "GOAL_SCALE", "SENSOR_RANGE", "PROGRESS", "STEP_COST",
                                                  "SUCCESS_REWARD", "COLLISION_COST")},
         "versions": {"python": platform.python_version(),
                      **{p: version(p) for p in ("gymnasium", "stable-baselines3", "torch", "numpy")}},
@@ -71,9 +84,9 @@ def straight_action(env, _obs):
     return left / max(arm_env.MAX_STEP, np.max(np.abs(left)))
 
 
-def evaluate(method, choose, layout, training_seed, seeds=EVAL_SEEDS):
+def evaluate(method, choose, layout, training_seed, seeds=EVAL_SEEDS, sensors=False):
     """Run one method on the evaluation tasks; one dict per episode."""
-    env, rows = ReachEnv(layout), []
+    env, rows = ReachEnv(layout, sensors=sensors), []
     for seed in seeds:
         obs, info = env.reset(seed=seed)
         done, thinking = False, 0.0
@@ -94,7 +107,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Train PPO on ReachEnv (T1).")
     p.add_argument("--steps", type=int, required=True, help="training steps (PPO rounds up to a multiple of 2048)")
     p.add_argument("--seed", type=int, required=True, help="training seed (protocol: 0, 1, 2)")
-    p.add_argument("--layout", default=str(arm_env.EASY), help="training layout CSV")
+    p.add_argument("--layouts", default="easy", help="training layouts, e.g. easy,one_obstacle,cluttered")
+    p.add_argument("--sensors", action="store_true", help="let PPO see the nearest obstacles")
     p.add_argument("--label", default="pipeline_check")
     p.add_argument("--results", default=str(HERE / "results"), help="folder for the results")
     args = p.parse_args(argv)
@@ -102,13 +116,21 @@ def main(argv=None):
         p.error("--steps must be at least 1")
     if args.seed in EVAL_SEEDS:
         p.error("this seed is reserved for evaluation")
+    args.layouts = args.layouts.split(",")
+    if len(set(args.layouts)) < len(args.layouts):
+        p.error("a layout is named twice")
+    missing = [n for n in args.layouts if not layout_path(n).exists()]
+    if missing:
+        p.error(f"layout not found: {missing}")
 
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
-    folder = Path(args.results) / f"ppo_{args.label}_{Path(args.layout).stem}_seed{args.seed}_{stamp}"
+    folder = Path(args.results) / (f"ppo_{args.label}{'_sensors' * args.sensors}_{'-'.join(args.layouts)}"
+                                   f"_seed{args.seed}_{stamp}")
     folder.mkdir(parents=True)          # fails instead of overwriting
     config = describe(args)
 
-    env = Monitor(ReachEnv(args.layout), str(folder / "training"), info_keywords=("outcome", "is_success", "steps"))
+    env = Monitor(ReachEnv([layout_path(n) for n in args.layouts], sensors=args.sensors), str(folder / "training"),
+                  info_keywords=("layout", "outcome", "is_success", "steps"))
     model = PPO("MlpPolicy", env, seed=args.seed, device="cpu", verbose=1)
     config["ppo"] = {k: getattr(model, k) for k in ("learning_rate", "n_steps", "batch_size", "n_epochs", "gamma",
                                                     "gae_lambda", "ent_coef", "vf_coef", "max_grad_norm")}
@@ -127,8 +149,11 @@ def main(argv=None):
     env.close()
     model.save(folder / "model.zip")
 
-    rows = evaluate("ppo", lambda _env, obs: model.predict(obs, deterministic=True)[0], args.layout, args.seed)
-    rows += evaluate("straight", straight_action, args.layout, "")
+    rows, method = [], method_name(args.sensors)
+    for name in args.layouts:
+        rows += evaluate(method, lambda _env, obs: model.predict(obs, deterministic=True)[0], layout_path(name),
+                         args.seed, sensors=args.sensors)
+        rows += evaluate("straight", straight_action, layout_path(name), "")
     with open(folder / "eval_episodes.csv", "x", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=EPISODE_FIELDS)
         w.writeheader()
@@ -136,9 +161,9 @@ def main(argv=None):
     save_config("finished")
 
     print(f"\ntrained {config['trained_steps']} steps in {config['training_time_s']:.0f} s (seed {args.seed})")
-    for method in ("ppo", "straight"):
-        r = [x["outcome"] for x in rows if x["method"] == method]
-        print(f"{method:8s} " + ", ".join(f"{o} {r.count(o)}/{len(r)}" for o in ("success", "collision", "timeout")))
+    for name, m in [(n, m) for n in args.layouts for m in (method, "straight")]:
+        r = [x["outcome"] for x in rows if x["method"] == m and x["layout"] == name]
+        print(f"{name:15s} {m:12s} " + ", ".join(f"{o} {r.count(o)}/{len(r)}" for o in ("success", "collision", "timeout")))
     print(f"saved {folder}")
     return 0
 

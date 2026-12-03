@@ -8,7 +8,12 @@ Observation (12 numbers, scaled to about -1..1)
     tool position (2), time left (1)
     "Angles left" are divided by GOAL_SCALE and capped at -1..1, so that small
     distances near the goal are easy to see (changed 2026-12-02, PROTOCOL.md).
-    It does not see obstacles: a policy cannot learn to avoid them in general.
+    Without sensors it does not see obstacles: it cannot learn to avoid them in general.
+    ReachEnv(sensors=True) adds 18 numbers (30 in total): for each of the 6 arm
+    parts, how close the nearest obstacle is (0 = 1 m or more away, 1 = touching)
+    and its direction (right, up). See KinematicSim.sense().
+Layouts
+    One CSV, or a list: then every reset() picks one at random.
 Action (3 numbers, -1..1)
     How far to turn each joint in this step: 1 = 0.04 rad (2 rad/s). The target
     is moved in these small steps because RobotSim.step() itself does not limit
@@ -33,7 +38,7 @@ import gymnasium as gym
 import numpy as np
 
 from roboarm_mujoco import settings as S
-from roboarm_mujoco.rl.kinematic_backend import KinematicSim
+from roboarm_mujoco.rl.kinematic_backend import SENSOR_RANGE, KinematicSim
 
 TOLERANCE = 0.05          # rad, per joint
 MAX_STEPS = 200           # 4 s
@@ -42,6 +47,7 @@ PROGRESS = 1.0
 STEP_COST = 0.01
 SUCCESS_REWARD = 10.0
 COLLISION_COST = 10.0
+BASE_OBS, SENSOR_OBS = 12, 18
 GOAL_SCALE = 0.5          # rad: an angle left of this size or more is seen as 1
 TCP_SCALE = 5.0           # m, about the arm's reach
 EASY = Path(__file__).resolve().parent.parent / "environments" / "easy.csv"
@@ -78,11 +84,20 @@ def sample_task(backend, rng, max_tries=10000):
 class ReachEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, layout_csv=EASY, backend=None):
-        """backend: any robot whose reset() has q_start (default: KinematicSim)."""
+    def __init__(self, layout_csv=EASY, backend=None, sensors=False):
+        """layout_csv: one path or a list of paths.
+        backend: any robot whose reset() has q_start (default: KinematicSim).
+        sensors: also see the nearest obstacles; the backend needs sense()."""
+        self.layouts = [str(f) for f in (layout_csv if isinstance(layout_csv, (list, tuple)) else [layout_csv])]
+        if not self.layouts:
+            raise ValueError("give at least one layout")
         self.backend = KinematicSim() if backend is None else backend
-        self.backend.reset(layout_csv=str(layout_csv))
-        self.observation_space = gym.spaces.Box(-np.inf, np.inf, shape=(12,), dtype=np.float32)
+        self.sensors = bool(sensors)
+        if self.sensors and not hasattr(self.backend, "sense"):
+            raise ValueError("this backend has no distance sensors (sense())")
+        self.layout = self.layouts[0]
+        self.backend.reset(layout_csv=self.layout)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, shape=(BASE_OBS + SENSOR_OBS * self.sensors,), dtype=np.float32)
         self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(3,), dtype=np.float32)
         self._outcome = "not reset"
 
@@ -93,18 +108,22 @@ class ReachEnv(gym.Env):
     def _obs(self, state):
         b = self.backend
         middle, half = (b.upper + b.lower) / 2, (b.upper - b.lower) / 2
-        return np.concatenate([
+        parts = [
             (self._q - middle) / half,
             np.clip((self.q_goal - self._q) / GOAL_SCALE, -1.0, 1.0),
             self._speed / S.MAX_JOINT_SPEED,
             state["tcp"] / TCP_SCALE,
             [1.0 - self._steps / MAX_STEPS],
-        ]).astype(np.float32)
+        ]
+        if self.sensors:
+            parts.append(b.sense().ravel())
+        return np.concatenate(parts).astype(np.float32)
 
     def _info(self, state):
         return {
             "outcome": self._outcome,                  # None while the episode runs
             "is_success": self._outcome == "success",
+            "layout": Path(self.layout).stem,
             "q_start": self.q_start.copy(),
             "q_goal": self.q_goal.copy(),
             "steps": self._steps,
@@ -119,6 +138,11 @@ class ReachEnv(gym.Env):
         options = options or {}
         if ("q_start" in options) != ("q_goal" in options):
             raise ValueError("give both q_start and q_goal, or neither")
+        if len(self.layouts) > 1:           # no random draw for one layout: its tasks stay the same
+            if "q_start" in options:
+                raise ValueError("q_start and q_goal need an environment with one layout")
+            self.layout = self.layouts[self.np_random.integers(len(self.layouts))]
+            self.backend.reset(layout_csv=self.layout)
         if "q_start" in options:
             self.q_start = np.array(options["q_start"], float)
             self.q_goal = np.array(options["q_goal"], float)

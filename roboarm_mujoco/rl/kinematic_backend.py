@@ -24,8 +24,11 @@ from roboarm_mujoco.environments.layout import load_layout
 import config as rcfg
 from collision import CollisionChecker
 from environment import Environment
+from geometry import cross2
 from robot import PlanarArm
 
+SENSOR_RANGE = 1.0        # m: obstacles further away are not sensed
+NOT_SENSED_BY_LINK_1 = {"Floor", "Pedestal"}     # always close to it: they would hide other obstacles
 NOT_IN_ROBOTSIM = {"Ceiling", "Left wall", "Right wall"}
 MAX_STEP = S.MAX_JOINT_SPEED * S.CONTROL_DT      # rad per joint per step
 
@@ -106,3 +109,63 @@ class KinematicSim:
         """True if the arm touches something now or did during the last step."""
         path = self._checker.interpolate(self._q_before, self._q, include_start=True)
         return not bool(np.all(self._checker.valid_batch(path)))
+
+    # ------------------------------------------------------------ not in RobotSim
+    def sense(self):
+        """Distance sensors: (parts, 3) array, one row per arm part (see part_names).
+
+        Column 0: how close the nearest obstacle is, from 0 (SENSOR_RANGE or more
+        away) to 1 (touching). Columns 1-2: direction to it (right, up; length 1).
+        All 0 if nothing is in range. If the part's centre line is inside an
+        obstacle there is no direction: 1, 0, 0.
+        The same obstacles as in_collision(), except NOT_SENSED_BY_LINK_1. The
+        arm itself and the box are not sensed.
+        """
+        c = self._checker
+        sa, sb, radii = c._parts(self._q[None])
+        sa, sb = sa[0], sb[0]
+        # Only exact distances for part/obstacle pairs whose bounding boxes are in range.
+        reach = (radii + SENSOR_RANGE)[:, None]
+        lo, hi = np.minimum(sa, sb) - reach, np.maximum(sa, sb) + reach
+        near = np.all((lo[:, None] <= c.poly_hi) & (hi[:, None] >= c.poly_lo), axis=-1) & ~c.ignore
+        near[0] &= [name not in NOT_SENSED_BY_LINK_1 for name in c.poly_names]
+        out = np.zeros((len(radii), 3))
+        part, obstacle = np.nonzero(near)
+        if len(part) == 0:
+            return out
+        distance, vector = self._to_obstacle(sa[part, None], sb[part, None], c.pad_a[obstacle], c.pad_b[obstacle])
+        for p in np.unique(part):
+            pairs = np.nonzero(part == p)[0]
+            k = pairs[np.argmin(distance[pairs])]
+            gap = distance[k] - radii[p]
+            if gap < SENSOR_RANGE:
+                out[p, 0] = 1.0 - max(gap, 0.0) / SENSOR_RANGE
+                if distance[k] > 1e-9:
+                    out[p, 1:] = vector[k] / distance[k]
+        return out
+
+    @staticmethod
+    def _to_obstacle(a, b, ea, eb):
+        """Distance and shortest vector from segments a-b, shape (K, 1, 2), to
+        obstacles with edges ea-eb, shape (K, E, 2). Distance 0 if they overlap."""
+        u, v, w = b - a, eb - ea, ea - a
+        uu = np.maximum(np.sum(u * u, axis=-1), 1e-12)
+        vv = np.maximum(np.sum(v * v, axis=-1), 1e-12)
+        uw, vw, uv = np.sum(u * w, axis=-1), np.sum(v * w, axis=-1), np.sum(u * v, axis=-1)
+
+        def part(t):
+            return np.clip(t, 0.0, 1.0)[..., None]
+        # without overlap, the closest points include an end of a-b or of an edge
+        vectors = np.concatenate([w + part(-vw / vv) * v,                 # a to the edge
+                                  w - u + part((uv - vw) / vv) * v,       # b to the edge
+                                  w - part(uw / uu) * u,                  # a-b to ea
+                                  w + v - part((uw + uv) / uu) * u], axis=1)   # a-b to eb
+        squared = np.sum(vectors ** 2, axis=-1)
+        rows = np.arange(len(squared))
+        best = np.argmin(squared, axis=1)
+        distance = np.sqrt(squared[rows, best])
+        side_a, side_b = -cross2(v, w), cross2(v, u - w)                  # > 0: on the inner side of the edge
+        inside = np.all(side_a > 0, axis=1) | np.all(side_b > 0, axis=1)
+        crossing = np.any((side_a * side_b < 0) & (cross2(u, w) * cross2(u, w + v) < 0), axis=1)
+        distance[inside | crossing] = 0.0
+        return distance, vectors[rows, best]

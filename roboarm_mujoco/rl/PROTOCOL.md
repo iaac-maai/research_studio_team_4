@@ -229,3 +229,12 @@ until the team agrees.
   range (about 3 to 5 rad), so small distances were hard to see. They are now divided by
   0.5 rad and capped at -1..1 (`GOAL_SCALE`). Models from before this change
   must not be used with the new environment.
+- 2026-12-03: distance sensors added as an option (`--sensors`, 30 numbers
+  instead of 12), and training on several layouts (`--layouts`). Planned
+  experiment, **not run yet**: the second split (train on `easy`,
+  `one_obstacle`, `cluttered`; hold out `default`, `narrow_passage`,
+  `cluttered_hard`), 1 000 000 steps per seed, seeds 0, 1, 2, once with and
+  once without sensors, everything else equal. The sensors were tested only
+  on the kinematic backend; `RobotSim` has no `sense()`. `one_obstacle.csv`
+  changed in `main` on 2026-12-02 (ball raised), so earlier `one_obstacle`
+  results must be run again.

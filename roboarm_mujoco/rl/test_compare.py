@@ -55,6 +55,23 @@ def test_old_or_unfinished_models_are_refused(tmp_path):
         compare.load_models([str(tmp_path / "nothing")])
 
 
+def test_models_with_and_without_sensors(tmp_path, monkeypatch):
+    from stable_baselines3 import PPO
+    monkeypatch.setattr(PPO, "load", lambda *a, **k: "model")
+    three = ["easy", "one_obstacle", "cluttered"]
+    make_model_folder(tmp_path / "blind", layouts=three, sensors=False)
+    make_model_folder(tmp_path / "seeing", layouts=three, sensors=True, env={"SENSOR_RANGE": arm_env.SENSOR_RANGE})
+    models, trained_on = compare.load_models([str(tmp_path / "*")])
+    assert set(models) == {(False, 0), (True, 0)} and trained_on == three
+    make_model_folder(tmp_path / "old", layout="easy.csv", training_seed=1)     # format before sensors
+    assert compare.load_models([str(tmp_path / "old")])[1] == ["easy"]
+    with pytest.raises(ValueError, match="trained on"):
+        compare.load_models([str(tmp_path / "*")])
+    make_model_folder(tmp_path / "seeing_old", layouts=three, sensors=True, env={"SENSOR_RANGE": 2.0})
+    with pytest.raises(ValueError, match="SENSOR_RANGE"):
+        compare.load_models([str(tmp_path / "seeing_old")])
+
+
 def test_report_pairs_the_same_tasks():
     def row(method, task, outcome, joint, training_seed=""):
         return {"method": method, "layout": "easy", "training_seed": training_seed, "task_seed": task,

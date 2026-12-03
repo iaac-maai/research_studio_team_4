@@ -2,7 +2,10 @@
 
 From the repository root:
 
-    python -m roboarm_mujoco.rl.compare --models "roboarm_mujoco/rl/results/ppo_goal_scale_easy_seed*"
+    python -m roboarm_mujoco.rl.compare --models "roboarm_mujoco/rl/results/ppo_split2_*"
+
+All models must have the same training layouts. Models with sensors are
+reported as "ppo_sensors", models without as "ppo".
 
 It makes a new folder rl/results/compare_<date>_<time>/ with
     episodes.csv   one row per method, layout and task
@@ -30,7 +33,7 @@ import numpy as np
 
 from roboarm_mujoco.rl import arm_env
 from roboarm_mujoco.rl.arm_env import MAX_STEP, MAX_STEPS, TOLERANCE, ReachEnv
-from roboarm_mujoco.rl.train_ppo import EVAL_SEEDS, HERE, describe, evaluate, straight_action
+from roboarm_mujoco.rl.train_ppo import EVAL_SEEDS, HERE, describe, evaluate, method_name, straight_action
 
 import config as rcfg
 from planner import PlanningProblem, RRTConnect, shortcut_path
@@ -100,7 +103,7 @@ def ok_in_budget(r):
 def paired_lines(by):
     """PPO (each training seed) against RRT-Connect on tasks both solved."""
     out = ["", "Tasks that both PPO and RRT-Connect solved (average, 95 % bootstrap interval in [ ]):", "",
-           "| PPO seed | tasks | joint path, PPO minus RRT (rad) | tool path, PPO minus RRT (m) "
+           "| PPO model | tasks | joint path, PPO minus RRT (rad) | tool path, PPO minus RRT (m) "
            "| moving time, PPO minus RRT (s) |", "|---|---|---|---|---|"]
     rrt = by.get("rrt_connect", {})
     for name, rows in by.items():
@@ -113,7 +116,7 @@ def paired_lines(by):
     return out
 
 
-def report(rows):
+def report(rows, train_layouts=("easy",)):
     out = ["# T1 reach: PPO vs RRT-Connect vs going straight", "",
            "Success has a 95 % Wilson interval in [ ]. Each PPO row is one training seed. "
            "Thinking time: policy forward passes, or planning + shortcutting (wall clock). "
@@ -122,9 +125,9 @@ def report(rows):
         by = {}
         for r in rows:
             if r["layout"] == layout:
-                name = f"ppo seed {r['training_seed']}" if r["method"] == "ppo" else r["method"]
+                name = f"{r['method']} seed {r['training_seed']}" if r["method"].startswith("ppo") else r["method"]
                 by.setdefault(name, {})[r["task_seed"]] = r
-        out += ["", f"## {layout}" + (" (training layout)" if layout == "easy" else " (never seen in training)"), "",
+        out += ["", f"## {layout}" + (" (training layout)" if layout in train_layouts else " (never seen in training)"), "",
                 "| method | success % | within 200 steps % | collision | timeout | no path found "
                 "| moving time (s) | joint path (rad) | thinking time, all tasks (s) |",
                 "|---|---|---|---|---|---|---|---|---|"]
@@ -149,24 +152,32 @@ def report(rows):
 
 
 def load_models(patterns):
-    """{training seed: (folder, model)}; refuses models made with another observation or task."""
+    """({(sensors, training seed): (folder, model)}, training layouts).
+
+    Refuses models made with another observation or task, or different training layouts."""
     from stable_baselines3 import PPO
-    models = {}
+    models, trained_on = {}, None
     for folder in sorted({f for p in patterns for f in glob.glob(p)}):
         config = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))
         if config["status"] != "finished":
             raise ValueError(f"{folder}: training did not finish")
-        for key in ("TOLERANCE", "MAX_STEPS", "MAX_STEP", "GOAL_SCALE"):
+        sensors = config.get("sensors", False)              # older runs had no sensors
+        for key in ("TOLERANCE", "MAX_STEPS", "MAX_STEP", "GOAL_SCALE") + ("SENSOR_RANGE",) * sensors:
             if config["env"].get(key) != getattr(arm_env, key):
                 raise ValueError(f"{folder}: trained with {key}={config['env'].get(key)}, "
                                  f"the environment now has {getattr(arm_env, key)}")
-        seed = config["training_seed"]
-        if seed in models:
-            raise ValueError(f"two models for training seed {seed}: {models[seed][0]} and {folder}")
-        models[seed] = (folder, PPO.load(Path(folder) / "model.zip", device="cpu"))
+        layouts = config["layouts"] if "layouts" in config else [Path(config["layout"]).stem]
+        if trained_on is not None and set(layouts) != set(trained_on):
+            raise ValueError(f"{folder}: trained on {layouts}, another model on {trained_on}")
+        trained_on = layouts
+        key = (sensors, config["training_seed"])
+        if key in models:
+            raise ValueError(f"two {method_name(sensors)} models for training seed {key[1]}: "
+                             f"{models[key][0]} and {folder}")
+        models[key] = (folder, PPO.load(Path(folder) / "model.zip", device="cpu"))
     if not models:
         raise ValueError("no model folder matches --models")
-    return models
+    return models, trained_on
 
 
 def main(argv=None):
@@ -184,17 +195,18 @@ def main(argv=None):
     if missing:
         p.error(f"layout not found: {missing}")
     try:
-        models = load_models(args.models)
+        models, trained_on = load_models(args.models)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
     folder = Path(args.results) / f"compare_{datetime.datetime.now():%Y%m%d_%H%M%S}"
     folder.mkdir(parents=True)
-    config = describe(argparse.Namespace(label="compare", layout="", seed="", steps=""))
-    for key in ("method", "label", "layout", "training_seed", "requested_steps"):
+    config = describe(argparse.Namespace(label="compare", layouts=[], sensors=False, seed="", steps=""))
+    for key in ("method", "label", "sensors", "training_seed", "requested_steps"):
         del config[key]
-    config.update(models={s: Path(f).name for s, (f, _) in models.items()}, layouts=[f.stem for f in layouts],
+    config.update(models={f"{method_name(v)} seed {s}": Path(f).name for (v, s), (f, _) in models.items()},
+                  training_layouts=trained_on, layouts=[f.stem for f in layouts],
                   eval_seeds=[seeds.start, seeds.stop - 1],
                   rrt={"max_iterations": rcfg.MAX_ITERATIONS, "step_size": rcfg.RRT_STEP_SIZE,
                        "shortcut_iterations": rcfg.SHORTCUT_ITERATIONS, "margin_m": 0.0})
@@ -202,9 +214,9 @@ def main(argv=None):
 
     rows = []
     for layout in layouts:
-        for seed, (_, model) in models.items():
-            rows += evaluate("ppo", lambda _env, obs, m=model: m.predict(obs, deterministic=True)[0],
-                             layout, seed, seeds)
+        for (sensors, seed), (_, model) in models.items():
+            rows += evaluate(method_name(sensors), lambda _env, obs, m=model: m.predict(obs, deterministic=True)[0],
+                             layout, seed, seeds, sensors)
         rows += evaluate("straight", straight_action, layout, "", seeds)
         rows += run_rrt(layout, seeds)
         print(f"{layout.stem} done", flush=True)
@@ -212,7 +224,7 @@ def main(argv=None):
             w = csv.DictWriter(f, fieldnames=FIELDS, restval="")
             w.writeheader()
             w.writerows(rows)
-    text = report(rows)
+    text = report(rows, trained_on)
     (folder / "report.md").write_text(text, encoding="utf-8")
     print(f"\n{text}\nsaved {folder}")
     return 0
