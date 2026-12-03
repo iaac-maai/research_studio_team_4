@@ -94,6 +94,8 @@ HUMAN_BEHAVIOUR = "oblivious"  # "oblivious": walks into the arm if it is in the
                                # "yields": stops instead of stepping closer than HUMAN_YIELD_DISTANCE
                                # to the robot, then carries on (a real worker would not walk into it)
 HUMAN_YIELD_DISTANCE = 0.3     # m between the person's body and the robot at which a "yields" person waits
+HUMAN_PATIENCE = None          # s a "yields" person waits before backing off (None = waits forever, as before)
+HUMAN_BACK_OFF = 2.0           # s the person then walks back along their own route before trying again
 
 # How the robot reacts to the person while executing a plan (human_aware.py):
 #   "none"   ignore the person (contacts can happen)
@@ -118,10 +120,25 @@ REPLAN_MAX_ITERATIONS = 4000   # RRT-Connect samples per replanning query (kept 
 #            AHEAD of the person (in the direction they walk; nothing extra
 #            behind). Uses the current velocity only; assumes the person does
 #            not turn back within HUMAN_REACTION_TIME. Same cap.
+#   "predicted"  base all around the body swept over every position the person
+#            may reach within HUMAN_REACTION_TIME according to prediction.py
+#            (PREDICTION_MODEL), from past noisy observations only.
 # Applied the same way to HUMAN_MARGIN ("replan") and STOP/RESUME_DISTANCE ("stop").
 HUMAN_MARGIN_MODE = "fixed"
 HUMAN_REACTION_TIME = 0.5      # s: the robot looks at the person every REPLAN_PERIOD = 0.5 s
 HUMAN_MARGIN_MAX = 1.0         # m: upper limit of the speed-dependent separation
+
+# Prediction of the person's motion (prediction.py). ASSUMPTIONS until checked with a real sensor.
+PREDICTION_SENSOR_RATE = 10.0    # Hz: how often the (simulated) sensor reports the person's position
+PREDICTION_SENSOR_NOISE = 0.03   # m: standard deviation of each reported position
+PREDICTION_WINDOW = 0.5          # s of past observations for the constant-velocity fit
+PREDICTION_KALMAN_HISTORY = 3.0  # s of past observations the Kalman filter runs over
+PREDICTION_MAX_ACCEL = 2.0       # m/s^2: how fast the person may change speed (uncertainty growth).
+                                 # Calibrated: smallest value with >= 95 % coverage at 0.5 s on seeds 1-10
+                                 # (random and walk persons); on held-out seeds 11-20: walk 100 %, random 92 %
+PREDICTION_MODEL = "kalman"      # model used by HUMAN_MARGIN_MODE = "predicted" (prediction.MODELS)
+PREDICTION_SIGMAS = 2.0          # occupancy = mean +- this many sigmas (about 95 % if errors were Gaussian)
+PREDICTION_MAX_SPEED = 1.4       # m/s: fastest the person can walk ("reachable" model); = the simulator's top speed
 
 # --------------------------------------------------------------------------- #
 # Motion planning

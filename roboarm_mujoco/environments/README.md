@@ -83,7 +83,7 @@ Difficulty below is measured by how many samples the built-in RRT-Connect planne
 | Layout | Obstacles | Purpose | Difficulty (RRT-Connect) |
 |---|---|---|---|
 | `easy.csv` | none | Baseline. Proposed **RL training layout** (`rl/PROTOCOL.md`, still to confirm). | very easy: direct path, 0 samples |
-| `one_obstacle.csv` | one ball (0.9 m) on the left, where the arm swings over to Table A | Smallest step up: one obstacle forces a detour. | easy |
+| `one_obstacle.csv` | one ball (0.9 m, centre at y = 3.10 m) on the left, where the arm swings over to Table A | Smallest step up: one obstacle forces a detour. | easy |
 | `cluttered.csv` | 8 small pieces (boxes and circles) spread over the workspace | Many obstacles but wide gaps between them; tests many contacts rather than one tight squeeze. | easy–medium (**easier than `default` for RRT-Connect**) |
 | `default.csv` | the current scene of `roboarm/config.py` | Same scene as the 2D simulator and as `scene.default_layout()`. | medium |
 | `narrow_passage.csv` | a wall on each side with a window: 0.9 m gap on the left (y 2.05–2.95), 1.3 m on the right (y 1.70–3.00) | Narrow passages are the classic hard case for sampling planners. | hard |
@@ -112,11 +112,13 @@ Configuration: built-in RRT-Connect, `MAX_ITERATIONS = 15000`, `RRT_STEP_SIZE = 
 | Layout | Plan found (seeds 0/1/2) | Samples | Planning time (s) | Joint path (rad) |
 |---|---|---|---|---|
 | easy | 3/3 | 0 / 0 / 0 | 0.34 / 0.35 / 0.34 | 10.94 / 10.94 / 10.94 |
-| one_obstacle | 3/3 | 1099 / 1644 / 1380 | 2.21 / 1.76 / 1.62 | 18.73 / 16.23 / 16.51 |
+| one_obstacle | 3/3 | 695 / 1418 / 706 | 1.53 / 1.88 / 1.48 | 15.31 / 15.32 / 16.13 |
 | cluttered | 3/3 | 1019 / 1379 / 1472 | 1.79 / 1.94 / 2.04 | 16.99 / 14.99 / 15.52 |
 | default | 3/3 | 4590 / 6921 / 5480 | 2.26 / 3.12 / 2.68 | 24.04 / 25.98 / 24.50 |
 | narrow_passage | 3/3 | 5036 / 7933 / 6026 | 3.27 / 3.29 / 3.21 | 21.33 / 22.91 / 23.48 |
 | cluttered_hard | 3/3 | 7527 / 4679 / 6234 | 2.57 / 2.91 / 3.56 | 25.38 / 23.11 / 22.34 |
+
+`one_obstacle` row re-measured on 2026-12-02 after moving the ball from y = 2.90 to 3.10 m: at 2.90 m the 2D simulator in `roboarm/` (capsules and margins differ from MuJoCo's) found no grasp pose at Table A for any seed; at 3.10 m it plans 10/10 (seeds 1-10) and MuJoCo 3/3.
 
 Only 3 seeds: this shows that each layout **can** be solved and gives a rough order of difficulty. It is not a benchmark. The physical execution (grasp holding, box slip) was not tested.
 

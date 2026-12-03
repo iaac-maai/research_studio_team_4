@@ -52,6 +52,7 @@ python human_demo.py --policy replan       # record the person + arm as results/
 python human_benchmark.py --runs 10        # compare none / stop / replan on the same plans and person motions
 python human_benchmark.py --margin-mode speed   # same, with a separation that grows with the person's speed
 python human_benchmark.py --margin-mode directional   # same, separation swept ahead of the walking person
+python prediction_eval.py --pattern walk   # how well each model predicts the person's motion
 ```
 
 Every adjustable number (sizes, joint limits, obstacle layout, planner settings, colours) is in [config.py](config.py).
@@ -311,6 +312,53 @@ What this says (10 runs, one layout, one walking region: an indication, not a co
 - The feared failure case (the person turning back within 0.5 s, protected only by the base 0.2 m) caused **no** contact while moving in these 10 runs. That does not show it cannot happen.
 - For **stop**, directional was worse than speed (1/10 vs 2/10). A likely reason, not verified: under the arm the person walks back and forth, so the swept shape keeps pointing at the arm and the gap rarely grows enough to resume.
 - Same limits as above: 10 runs, one layout, one walking region, a person who does not avoid the robot.
+
+#### Predicting the person (`prediction.py`)
+
+A real robot only knows what its sensor has seen, so prediction uses **only past, noisy observations**: a simulated sensor at 10 Hz with 3 cm noise (assumptions, `PREDICTION_*` in config.py). A test checks it never asks for the future. Four models give a mean position and an uncertainty for each future instant:
+
+| model | assumption |
+|---|---|
+| `snapshot` | the person stays where last seen (what the reactions assumed so far) |
+| `constant_velocity` | straight line fitted to the last 0.5 s |
+| `kalman` | constant-velocity Kalman filter (filters noise, propagates its own uncertainty) |
+| `reachable` | anywhere reachable at top speed (1.4 m/s): no guess about direction, safe if the person never walks faster |
+
+`python prediction_eval.py [--pattern random|walk]` compares predictions with the true future. **Coverage** is how often the person stays inside the predicted zone (mean ± 2 sigma); a safety zone needs about 95 %. The acceleration that sets how fast the Kalman uncertainty grows (`PREDICTION_MAX_ACCEL`) was **calibrated on seeds 1–10** as the smallest value with ≥ 95 % coverage at 0.5 s for both persons (2 m/s²), then **checked on seeds 11–20**:
+
+| 0.5 s ahead, seeds 11–20 | random person: coverage · zone width | regular (`walk`) person: coverage · zone width |
+|---|---|---|
+| snapshot | 36 % · 0.62 m | 32 % · 0.62 m |
+| Kalman (2 m/s²) | 92 % · 1.63 m | 100 % · 1.63 m |
+| reachable | 100 % · 2.02 m | 100 % · 2.02 m |
+
+Prediction narrows the zone for a regular walker without losing coverage. For the erratic random walker it falls short of 95 % on unseen seeds. Beyond about 1 s, the Kalman zones grow wider than the reachable ones (results at 1 and 2 s in `results/prediction_eval_*.csv`).
+
+**Using it on the robot** (`HUMAN_MARGIN_MODE = "predicted"`, `--margin-mode predicted --prediction-model kalman|reachable`): the area kept clear is the body swept over the whole predicted range for the next `HUMAN_REACTION_TIME` (0.5 s), plus the base separation. Default scene, seeds 1–10, base 0.2 m, MacBook, 2026-12-02:
+
+| person | separation | replan finished | contact while moving | waiting (s) |
+|---|---|---|---|---|
+| random | directional (2026-11-30) | 7/10 | 0/10 | 41.3 |
+| random | predicted, Kalman | **0/10** | 0/10 | 76.1 |
+| random | predicted, reachable | **0/10** | 0/10 | 78.0 |
+| walk | directional | 7/10 | 0/10 | 54.4 |
+| walk | predicted, Kalman | **0/10** | 0/10 | 76.5 |
+| walk | predicted, reachable | **0/10** | 0/10 | 77.2 |
+
+With an honest uncertainty the zone is about 2 m wide, and the person's corridor (`HUMAN_REGION`, 1.55 m) lies under the arm's way to station B, so the zone always blocks the task. It is safe (no contact while moving, positive minimum gap) but the arm only waits. Prediction pays off only if the zone is narrower than the space the arm needs. Options to test next: shorter check periods (a shorter horizon gives a smaller zone), a person whose corridor does not cover the station, or planning around the predicted zone over time instead of blocking it as a whole. CSVs: `results/human_benchmark[_walk]_d0.20_predicted-*_20261202_*.csv`, `results/human_benchmark_walk_d0.20_directional_20261202_145327.csv`.
+
+#### A person who yields, with patience
+
+A person who walks into the arm is not realistic, and neither is one who waits for it forever. With `--person yields` the person stops 0.3 m before the arm (`HUMAN_YIELD_DISTANCE`). With `--patience S` (`HUMAN_PATIENCE`) they also give up after waiting S seconds in a row: they walk back along their own route for `HUMAN_BACK_OFF` (2 s) and then try again. The default keeps the earlier behaviour (no patience). Default scene, seeds 1–10, base 0.2 m, patience 3 s (an assumption), MacBook, 2026-12-02:
+
+| separation | person | stop finished | replan finished | contact while moving | contact, arm stopped | both waiting (s) |
+|---|---|---|---|---|---|---|
+| fixed | walks into the arm (published) | 4/10 | 10/10 | replan 2/10 | 14.0 s (stop) | – |
+| fixed | yields, waits forever | 1/10 | 0/10 | 0/10 | 0 s | 72.4 (stop) · 66.0 (replan) |
+| fixed | **yields, patience 3 s** | 3/10 | **8/10** | **0/10** | **0 s** | 37.5 (stop) · **9.8** (replan) |
+| directional | yields, patience 3 s | 2/10 | 5/10 | 0/10 | 0 s | 40.7 · 12.8 |
+
+With a person who keeps their distance and gives up when blocked, **replanning finishes most tasks with no contact at all**: none while the arm moves, none with the arm stopped, and the minimum gap stays positive. The person backs off 3–4 times per run with replan, and 9–11 times with stop. Stopping still blocks: when the person comes back, the arm stops again. The extra margin of the directional mode is not needed here, because the person already keeps away. Patience time and back-off distance are assumptions about workers; they have not been measured. CSVs: `results/human_benchmark_yields_patience3_d0.20_*_20261202_*.csv`.
 
 Planned next steps, each building on this module: more seeds and walking regions to test these differences, a small backward allowance for people who turn around, richer metrics and scenarios, then the same scenario for an RL policy.
 

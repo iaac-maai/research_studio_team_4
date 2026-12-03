@@ -12,9 +12,10 @@ not finished within --timeout simulated seconds.
     python human_benchmark.py --margin-mode speed   # separation grows with the person's speed
     python human_benchmark.py --layout ../roboarm_mujoco/environments/easy.csv   # a team layout CSV
     python human_benchmark.py --person yields       # the person stops before walking into the arm
+    python human_benchmark.py --person yields --patience 3   # ... and backs off after waiting 3 s
 
 Columns (per run, saved to a NEW file every time, so earlier results are never
-overwritten: results/human_benchmark[_<layout>][_yields]_d<distance>_<margin mode>_<date>_<time>.csv):
+overwritten: results/human_benchmark[_<layout>][_yields][_walk]_d<distance>_<margin mode>_<date>_<time>.csv):
   layout             "config" (config.py's default scene) or the CSV file name
   person             "oblivious" (walks into the arm) or "yields" (waits HUMAN_YIELD_DISTANCE away)
   margin_mode        "fixed", "speed" or "directional" (see human_aware.safety_margin)
@@ -42,9 +43,9 @@ import numpy as np
 
 import config as cfg
 
-FIELDS = ["layout", "person", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
+FIELDS = ["layout", "person", "pattern", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
           "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
-          "replan_compute_s", "person_wait_s", "mutual_wait_s"]
+          "replan_compute_s", "person_wait_s", "mutual_wait_s", "patience_s", "backoffs"]
 
 
 def load_layout_env(path):
@@ -75,7 +76,8 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None):
             "contact_s": sim.human_contact_time, "moving_contact_s": sim.human_moving_contact_time,
             "stops": st["stops"], "stopped_s": st["stopped_s"], "replans": st["replans"],
             "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"],
-            "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time}
+            "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time,
+            "patience_s": cfg.HUMAN_PATIENCE if cfg.HUMAN_PATIENCE is not None else "", "backoffs": sim.human_backoffs}
 
 
 def summarise(rows, policies):
@@ -103,8 +105,10 @@ def main(argv=None):
     parser.add_argument("--first-seed", type=int, default=1)
     parser.add_argument("--distance", type=float, default=cfg.HUMAN_MARGIN,
                         help="separation (m) used by both 'stop' (stop distance) and 'replan' (margin)")
-    parser.add_argument("--margin-mode", choices=["fixed", "speed", "directional"], default=cfg.HUMAN_MARGIN_MODE,
+    parser.add_argument("--margin-mode", choices=["fixed", "speed", "directional", "predicted"], default=cfg.HUMAN_MARGIN_MODE,
                         help="fixed separation; + person speed x HUMAN_REACTION_TIME all around; or swept ahead only")
+    parser.add_argument("--prediction-model", default=cfg.PREDICTION_MODEL,
+                        help="model for --margin-mode predicted (see prediction.MODELS)")
     parser.add_argument("--policies", default="none,stop,replan")
     parser.add_argument("--pattern", choices=["walk", "random"], default="random")
     parser.add_argument("--timeout", type=float, default=90.0, help="simulated seconds before a run fails")
@@ -112,6 +116,8 @@ def main(argv=None):
                         help="team layout CSV (default: the scene in config.py); the person walks in HUMAN_REGION")
     parser.add_argument("--person", choices=["oblivious", "yields"], default=cfg.HUMAN_BEHAVIOUR,
                         help="oblivious: walks into the arm; yields: waits HUMAN_YIELD_DISTANCE away from it")
+    parser.add_argument("--patience", type=float, default=None,
+                        help="with --person yields: seconds waited before backing off (default: waits forever)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -119,7 +125,9 @@ def main(argv=None):
     cfg.HUMAN_MARGIN = cfg.STOP_DISTANCE = args.distance
     cfg.RESUME_DISTANCE = args.distance + 0.2
     cfg.HUMAN_MARGIN_MODE = args.margin_mode
+    cfg.PREDICTION_MODEL = args.prediction_model
     cfg.HUMAN_BEHAVIOUR = args.person
+    cfg.HUMAN_PATIENCE = args.patience
     from simulation import Simulation
     env = load_layout_env(args.layout) if args.layout else None
     layout_name = Path(args.layout).stem if args.layout else "config"
@@ -138,16 +146,20 @@ def main(argv=None):
             continue
         for p in policies:
             row = run_policy(planner.plan, k, p, args.pattern, args.timeout, env=env)
-            row.update(layout=layout_name, person=args.person, run=k, planner_seed=k, human_seed=k, distance_m=args.distance,
-                       margin_mode=args.margin_mode)
+            row.update(layout=layout_name, person=args.person, pattern=args.pattern, run=k, planner_seed=k, human_seed=k, distance_m=args.distance,
+                       margin_mode=args.margin_mode + (f"-{args.prediction_model}"
+                                                       if args.margin_mode == "predicted" else ""))
             rows.append(row)
             print(f"run {k:2d} {p:6s} {'ok ' if row['success'] else 'TIMEOUT'} t={row['task_time_s']:5.1f}s "
                   f"min_gap={row['min_gap_m']:+.2f}m moving_contact={row['moving_contact_s']:.1f}s "
                   f"stops={row['stops']} replans={row['replans_ok']}/{row['replans']}", flush=True)
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
-    tag = (f"_{layout_name}" if args.layout else "") + ("_yields" if args.person == "yields" else "")
+    mode_tag = args.margin_mode + (f"-{args.prediction_model}" if args.margin_mode == "predicted" else "")
+    tag = ((f"_{layout_name}" if args.layout else "") + ("_yields" if args.person == "yields" else "")
+           + (f"_patience{args.patience:g}" if args.patience is not None else "")
+           + ("_walk" if args.pattern == "walk" else ""))
     out = args.out or os.path.join("results",
-                                   f"human_benchmark{tag}_d{args.distance:.2f}_{args.margin_mode}_{stamp}.csv")
+                                   f"human_benchmark{tag}_d{args.distance:.2f}_{mode_tag}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
@@ -157,7 +169,9 @@ def main(argv=None):
     margin_text = {"fixed": "fixed",
                    "speed": f"speed: + person speed x {cfg.HUMAN_REACTION_TIME} s all around, max {cfg.HUMAN_MARGIN_MAX} m",
                    "directional": f"directional: + body swept person speed x {cfg.HUMAN_REACTION_TIME} s ahead, "
-                                  f"max {cfg.HUMAN_MARGIN_MAX} m"}[args.margin_mode]
+                                  f"max {cfg.HUMAN_MARGIN_MAX} m",
+                   "predicted": f"predicted ({cfg.PREDICTION_MODEL}): body swept over the predicted range for "
+                                f"{cfg.HUMAN_REACTION_TIME} s"}[args.margin_mode]
     print(f"\nlayout {layout_name}, person {args.person}, static planning failed (skipped) for seeds {skipped or 'none'}")
     print(f"separation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), margin {margin_text}, "
           f"pattern {args.pattern}, "
