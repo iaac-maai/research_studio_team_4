@@ -1,6 +1,7 @@
 # Experiment protocol: RL vs RRT-Connect
 
-Status: **draft, not yet used for any experiment.** Items marked
+Status: **draft, used for pipeline checks only; no reportable results
+yet** (see the change log). Items marked
 **TO CONFIRM** need a team decision before results are reported.
 
 Research question: can reinforcement learning find efficient,
@@ -238,3 +239,26 @@ until the team agrees.
   on the kinematic backend; `RobotSim` has no `sense()`. `one_obstacle.csv`
   changed in `main` on 2026-12-02 (ball raised), so earlier `one_obstacle`
   results must be run again.
+- 2026-12-03: second split run for **seed 0 only**: **pipeline check,
+  not a result** (seeds 1 and 2 not run). Kinematic backend; train on `easy`,
+  `one_obstacle`, `cluttered`; 1 001 472 steps each; PPO defaults of SB3
+  2.9.2 (lr 3e-4, n_steps 2048, batch 64, gamma 0.99); env `TOLERANCE` 0.05
+  rad, `MAX_STEPS` 200, `GOAL_SCALE` 0.5. Without sensors: 3223 s
+  (`ppo_split2_easy-one_obstacle-cluttered_seed0_20261203_103559`). With
+  sensors: 2291 s (`ppo_split2_sensors_easy-one_obstacle-cluttered_seed0_20261203_113040`).
+  Compared with going straight and RRT-Connect (15000 iterations, step
+  0.30 rad, 400 shortcut iterations) on evaluation seeds 1000-1099, all six
+  layouts: `compare_20261203_121534/report.md`. Success %, PPO /
+  PPO + sensors / straight / RRT-Connect:
+  `easy` 68 / 56 / 95 / 100, `one_obstacle` 54 / 22 / 59 / 99,
+  `cluttered` 11 / 0 / 29 / 91 (training layouts); `default` 12 / 0 / 19 / 98,
+  `narrow_passage` 16 / 4 / 44 / 100, `cluttered_hard` 10 / 0 / 17 / 97
+  (held out). On this seed PPO stays below going straight on every
+  layout, most PPO failures on held-out layouts are collisions, and the
+  sensors made it worse. One seed cannot tell whether this holds in
+  general. Caveats: all `config.json` files say `uncommitted_changes: true`,
+  so the exact code is `0e61cd9` plus unknown local changes. The runs
+  were made before `main` was merged into this branch (12:21), so they
+  very probably used the **old** `one_obstacle.csv` (ball not raised).
+  Both models trained on it, so they must be trained again before any
+  `one_obstacle` number is reported.
