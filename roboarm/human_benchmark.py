@@ -13,9 +13,12 @@ not finished within --timeout simulated seconds.
     python human_benchmark.py --layout ../roboarm_mujoco/environments/easy.csv   # a team layout CSV
     python human_benchmark.py --person yields       # the person stops before walking into the arm
     python human_benchmark.py --person yields --patience 3   # ... and backs off after waiting 3 s
+    python human_benchmark.py --check-period 0.2    # look at the person every 0.2 s (smaller swept zones)
+    python human_benchmark.py --compute-charge measured   # the arm waits while RRT-Connect replans
 
 Columns (per run, saved to a NEW file every time, so earlier results are never
-overwritten: results/human_benchmark[_<layout>][_yields][_walk]_d<distance>_<margin mode>_<date>_<time>.csv):
+overwritten: results/human_benchmark[_<layout>][_yields][_patience<s>][_walk][_check<s>][_charge<s>]
+_d<distance>_<margin mode>_<date>_<time>.csv; the tags only appear when the option differs from the default):
   layout             "config" (config.py's default scene) or the CSV file name
   person             "oblivious" (walks into the arm) or "yields" (waits HUMAN_YIELD_DISTANCE away)
   margin_mode        "fixed", "speed" or "directional" (see human_aware.safety_margin)
@@ -29,6 +32,9 @@ overwritten: results/human_benchmark[_<layout>][_yields][_walk]_d<distance>_<mar
   stops, stopped_s   how often / how long the arm waited
   replans, replans_ok, replan_compute_s   RRT-Connect replanning queries
                      (attempted, successful) and their real computing time
+  check_period_s     seconds between safety checks (REPLAN_PERIOD = HUMAN_REACTION_TIME)
+  compute_charge     REPLAN_TIME_CHARGE: 0 (not charged), seconds, or "measured"
+  charged_s          simulated seconds the arm waited because of that charge
 """
 import argparse
 import copy
@@ -45,7 +51,8 @@ import config as cfg
 
 FIELDS = ["layout", "person", "pattern", "policy", "run", "planner_seed", "human_seed", "distance_m", "margin_mode", "success", "task_time_s",
           "min_gap_m", "contact_s", "moving_contact_s", "stops", "stopped_s", "replans", "replans_ok",
-          "replan_compute_s", "person_wait_s", "mutual_wait_s", "patience_s", "backoffs"]
+          "replan_compute_s", "person_wait_s", "mutual_wait_s", "patience_s", "backoffs",
+          "check_period_s", "compute_charge", "charged_s"]
 
 
 def load_layout_env(path):
@@ -77,7 +84,8 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None):
             "stops": st["stops"], "stopped_s": st["stopped_s"], "replans": st["replans"],
             "replans_ok": st["replans_ok"], "replan_compute_s": st["replan_compute_s"],
             "person_wait_s": sim.human_wait_time, "mutual_wait_s": sim.mutual_wait_time,
-            "patience_s": cfg.HUMAN_PATIENCE if cfg.HUMAN_PATIENCE is not None else "", "backoffs": sim.human_backoffs}
+            "patience_s": cfg.HUMAN_PATIENCE if cfg.HUMAN_PATIENCE is not None else "", "backoffs": sim.human_backoffs,
+            "check_period_s": cfg.REPLAN_PERIOD, "compute_charge": cfg.REPLAN_TIME_CHARGE, "charged_s": st["charged_s"]}
 
 
 def summarise(rows, policies):
@@ -118,6 +126,12 @@ def main(argv=None):
                         help="oblivious: walks into the arm; yields: waits HUMAN_YIELD_DISTANCE away from it")
     parser.add_argument("--patience", type=float, default=None,
                         help="with --person yields: seconds waited before backing off (default: waits forever)")
+    parser.add_argument("--check-period", type=float, default=cfg.REPLAN_PERIOD,
+                        help="seconds between safety checks; also the reaction time of the speed, directional "
+                             "and predicted margins (default config.REPLAN_PERIOD)")
+    parser.add_argument("--compute-charge", default=str(cfg.REPLAN_TIME_CHARGE),
+                        help="seconds the arm waits after each replanning query, or 'measured' "
+                             "(default config.REPLAN_TIME_CHARGE = not charged)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -128,6 +142,16 @@ def main(argv=None):
     cfg.PREDICTION_MODEL = args.prediction_model
     cfg.HUMAN_BEHAVIOUR = args.person
     cfg.HUMAN_PATIENCE = args.patience
+    if args.check_period <= 0:
+        parser.error("--check-period must be > 0")
+    cfg.REPLAN_PERIOD = cfg.HUMAN_REACTION_TIME = args.check_period
+    try:
+        cfg.REPLAN_TIME_CHARGE = (args.compute_charge if args.compute_charge == "measured"
+                                  else float(args.compute_charge))
+    except ValueError:
+        parser.error("--compute-charge must be a number of seconds or 'measured'")
+    if cfg.REPLAN_TIME_CHARGE != "measured" and cfg.REPLAN_TIME_CHARGE < 0:
+        parser.error("--compute-charge must be >= 0")
     from simulation import Simulation
     env = load_layout_env(args.layout) if args.layout else None
     layout_name = Path(args.layout).stem if args.layout else "config"
@@ -157,7 +181,10 @@ def main(argv=None):
     mode_tag = args.margin_mode + (f"-{args.prediction_model}" if args.margin_mode == "predicted" else "")
     tag = ((f"_{layout_name}" if args.layout else "") + ("_yields" if args.person == "yields" else "")
            + (f"_patience{args.patience:g}" if args.patience is not None else "")
-           + ("_walk" if args.pattern == "walk" else ""))
+           + ("_walk" if args.pattern == "walk" else "")
+           + (f"_check{args.check_period:g}" if args.check_period != 0.5 else "")
+           + (f"_charge{cfg.REPLAN_TIME_CHARGE:g}" if cfg.REPLAN_TIME_CHARGE not in (0, "measured") else "")
+           + ("_chargemeasured" if cfg.REPLAN_TIME_CHARGE == "measured" else ""))
     out = args.out or os.path.join("results",
                                    f"human_benchmark{tag}_d{args.distance:.2f}_{mode_tag}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -176,6 +203,7 @@ def main(argv=None):
     print(f"separation {args.distance:.2f} m (resume {cfg.RESUME_DISTANCE:.2f} m), margin {margin_text}, "
           f"pattern {args.pattern}, "
           f"timeout {args.timeout:.0f} s, check period {cfg.REPLAN_PERIOD} s, "
+          f"compute charge {cfg.REPLAN_TIME_CHARGE}, "
           f"wall time {time.perf_counter() - t_start:.0f} s\n")
     print(summarise(rows, policies))
     print(f"\nsaved {out}")

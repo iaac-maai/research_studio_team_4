@@ -109,6 +109,13 @@ STOP_DISTANCE = 0.2            # m: "stop" halts below this gap (base value, see
 RESUME_DISTANCE = 0.4          # m: "stop" resumes above this gap (base value, see HUMAN_MARGIN_MODE)
 REPLAN_PERIOD = 0.5            # s between safety checks of the current motion
 REPLAN_MAX_ITERATIONS = 4000   # RRT-Connect samples per replanning query (kept small: it must be fast)
+# Simulated time stops while RRT-Connect replans. REPLAN_TIME_CHARGE makes the robot pay for it:
+#   0           not charged (default; the setting of all results before December 2026)
+#   a number    the arm holds still this many simulated seconds after every replanning query
+#   "measured"  the arm holds still for the real computing time of each query
+#               (depends on the computer, so runs are no longer exactly reproducible)
+# The person keeps moving meanwhile, and the new path is checked again before it is used.
+REPLAN_TIME_CHARGE = 0.0
 
 # How the separation above depends on how fast the person walks (human_aware.safety_margin):
 #   "fixed"  the separation is the base value, whatever the person's speed
