@@ -148,7 +148,10 @@ class HeatSolver:
     after solving, phi is shifted so the closest goal cell of each region reads 0.
     """
 
-    def __init__(self, grid, free, t_factor=1.0):
+    def __init__(self, grid, free, t_factor=1.0, cost=None):
+        """cost: optional array of grid.size, >= 1 on free cells: how much a unit step
+        through each cell costs (the "repulsive" metric, see repulsion.py). None (or all
+        ones) gives the ordinary geodesic distance, exactly as before."""
         import scipy.sparse as sp
         from scipy.sparse.csgraph import connected_components
         from scipy.sparse.linalg import splu
@@ -174,6 +177,20 @@ class HeatSolver:
         L = ((A - sp.diags(deg)) / h ** 2).tocsc()               # graph Laplacian; obstacles = no flux
         self.n_regions, self.region = connected_components(A, directed=False)
 
+        # Repulsive metric (optional): a step through an expensive cell is "longer". Heat
+        # then flows less easily through it (conductance 1 / c^2 on each face), and in
+        # step (2) the unit direction is stretched to length c, so that |grad phi| ~ c:
+        # phi is the distance in the metric c * (ordinary length). With c = 1 nothing changes.
+        self.c = np.ones(m) if cost is None else np.asarray(cost, float)[self.cells]
+        if np.any(~np.isfinite(self.c)) or np.any(self.c < 1.0 - 1e-12):
+            raise ValueError("cost must be finite and >= 1 on every free cell")
+        L_heat = L
+        if cost is not None and not np.all(self.c == 1.0):
+            w = 1.0 / (0.5 * (self.c[li] + self.c[lj])) ** 2
+            W = sp.coo_matrix((w, (li, lj)), shape=(m, m)).tocsr()
+            W = W + W.T
+            L_heat = ((W - sp.diags(np.asarray(W.sum(axis=1)).ravel())) / h ** 2).tocsc()
+
         # neighbour of every cell one step up / down each axis (-1 = blocked or off the grid)
         shape = np.array(grid.shape)
         self.up = np.full((n, m), -1)
@@ -188,7 +205,7 @@ class HeatSolver:
 
         # (1) heat flow matrix, (3) Poisson matrix with one anchor cell per region removed
         self.t = t_factor * h ** 2
-        self._heat = splu((sp.identity(m, format="csc") - self.t * L).tocsc())
+        self._heat = splu((sp.identity(m, format="csc") - self.t * L_heat).tocsc())
         anchors = np.unique(self.region, return_index=True)[1]
         self.rest = np.setdiff1d(np.arange(m), anchors)
         self._poisson = splu((-L[self.rest][:, self.rest]).tocsc()) if len(self.rest) else None
@@ -222,7 +239,7 @@ class HeatSolver:
         norm = np.linalg.norm(grad, axis=1)
         X = np.zeros_like(grad)
         ok = norm > 0
-        X[ok] = -grad[ok] / norm[ok, None]
+        X[ok] = -grad[ok] / norm[ok, None] * self.c[ok, None]
 
         # (3) divergence of X (flux through the faces shared by two free cells), then L phi = div X
         fi, fj, ax = self.face_i, self.face_j, self.face_axis
@@ -244,21 +261,26 @@ class HeatSolver:
         return out
 
 
-def heat_distance(grid, free, sources, t_factor=1.0):
+def heat_distance(grid, free, sources, t_factor=1.0, cost=None):
     """Approximate geodesic distance from `sources` (flat cell indices) to every
     free cell connected to them, by the heat method. Returns an array of grid.size
     with +inf where a cell is blocked or not connected. One-off use: builds a
     HeatSolver (two factorisations) and asks it once."""
-    return HeatSolver(grid, free, t_factor).distance(sources)
+    return HeatSolver(grid, free, t_factor, cost).distance(sources)
 
 
-def dijkstra_distance(grid, free, sources):
+def dijkstra_distance(grid, free, sources, cost=None):
     """Exact shortest-path distance on the grid graph (26 neighbours per cell in 3D).
+    With `cost` (array of grid.size, >= 1 on free cells) each edge is weighted by the
+    mean cost of its two cells: the exact answer for the repulsive metric on the grid.
     Returns an array of grid.size (+inf where unreachable)."""
     import scipy.sparse as sp
     from scipy.sparse.csgraph import dijkstra
 
     i, j, w = grid.neighbour_pairs(_half_offsets(len(grid.shape), diagonal=True), free)
+    if cost is not None:
+        cost = np.asarray(cost, float)
+        w = w * 0.5 * (cost[i] + cost[j])
     G = sp.coo_matrix((w, (i, j)), shape=(grid.size, grid.size)).tocsr()
     return dijkstra(G, directed=False, indices=np.asarray(sources), min_only=True)
 
@@ -294,8 +316,11 @@ class GeodesicPlanner(MotionPlanner):
     """Same interface as RRTConnect: plan(start, goals, problem) -> PlannerResult.
     `iterations` = grid cells checked, `nodes` = free cells."""
 
-    def __init__(self, method=None, cell=None, extras=None):
+    def __init__(self, method=None, cell=None, extras=None, repulsion=None):
+        """repulsion: optional object with .key (str) and __call__(grid, free) -> cost
+        array (see repulsion.PersonRepulsion). Without it the planner is unchanged."""
         self.method = method or cfg.GEODESIC_METHOD
+        self.repulsion = repulsion
         self.extras = tuple(float(e) for e in (cfg.GEODESIC_EXTRA_MARGINS if extras is None else extras))
         if self.method not in METHODS:
             raise ValueError(f"unknown geodesic method {self.method!r}; use one of {METHODS}")
@@ -313,12 +338,16 @@ class GeodesicPlanner(MotionPlanner):
         """Free cells (and a lazily built HeatSolver slot) for this scene, from the cache
         if the same scene was mapped before."""
         key = scene_key(checker, grid, extra) if self.cache_size > 0 else None
+        if key is not None and self.repulsion is not None:
+            key += "|" + self.repulsion.key
         if key is not None and key in self._cache:
             self._cache.move_to_end(key)
             self.stats["cache_hits"] += 1
             return self._cache[key]
         t0 = time.perf_counter()
-        entry = {"free": grid_free(checker, grid, extra), "solver": None}
+        entry = {"free": grid_free(checker, grid, extra), "solver": None, "cost": None}
+        if self.repulsion is not None:
+            entry["cost"] = self.repulsion(grid, entry["free"])
         self.stats["grid_time_s"] += time.perf_counter() - t0
         self.stats["grid_builds"] += 1
         if key is not None:
@@ -385,10 +414,10 @@ class GeodesicPlanner(MotionPlanner):
         t0 = time.perf_counter()
         if self.method == "heat":
             if scene["solver"] is None:                           # factorise once per scene
-                scene["solver"] = HeatSolver(grid, free)
+                scene["solver"] = HeatSolver(grid, free, cost=scene["cost"])
             dist = scene["solver"].distance(sources)
         else:
-            dist = dijkstra_distance(grid, free, sources)
+            dist = dijkstra_distance(grid, free, sources, cost=scene["cost"])
         self.stats["map_time_s"] += time.perf_counter() - t0
         if problem.cancelled():
             return fail("Planning cancelled.", n_free)
