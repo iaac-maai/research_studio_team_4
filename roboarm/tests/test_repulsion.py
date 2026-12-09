@@ -101,3 +101,35 @@ def test_beta_zero_planner_equals_the_ordinary_planner(method):
     b = g.GeodesicPlanner(method, extras=(0.02,), repulsion=rep).plan(start, [goal], problem)
     assert a.success and b.success, (a.message, b.message)
     assert np.array_equal(np.array(a.path), np.array(b.path))
+
+
+class _BumpRepulsion:
+    """Toy repulsion for the 2D unit square: a repulsive point at (0.5, 0.5)."""
+    beta = 0.01
+
+    def path_cost(self, path, checker=None, samples=10):
+        from repulsion import densify_path
+        D = densify_path(np.asarray(path, float), samples) if len(path) > 1 else np.asarray(path, float)
+        d = np.linalg.norm(D - 0.5, axis=1)
+        if len(D) < 2:
+            return 0.0, float(d.min())
+        c = np.minimum(1.0 + self.beta / np.maximum(d, 0.02) ** 2, 50.0)
+        s = np.linalg.norm(np.diff(D, axis=0), axis=1)
+        return float(np.sum(s * 0.5 * (c[:-1] + c[1:]))), float(d.min())
+
+
+def test_cost_aware_shortcut_keeps_the_path_away_from_the_person():
+    from planner import shortcut_path
+    from repulsion import cost_aware_shortcut, densify_path
+    grid, free, a, b = _square()
+    d = g.dijkstra_distance(grid, free, [a], cost=_bump(grid, 0.01))
+    raw = list(grid.points(g.descend(grid, free, d, b, [a])))
+    always = lambda p, q: True
+    plain = shortcut_path(raw, always, 300, np.random.default_rng(0))
+    aware = cost_aware_shortcut(raw, always, _BumpRepulsion(), None, 300, np.random.default_rng(0))
+    closest = lambda p: np.linalg.norm(densify_path(np.array(p), 20) - 0.5, axis=1).min()
+    assert closest(plain) < 0.05                       # the ordinary shortcut cuts back through the point
+    assert closest(aware) >= closest(raw) - 1e-9       # the cost-aware one never gets closer
+    rep = _BumpRepulsion()
+    assert rep.path_cost(aware)[0] <= rep.path_cost(raw)[0] + 1e-9
+    assert len(aware) < len(raw)                       # and it still smooths the zig-zags

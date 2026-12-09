@@ -347,7 +347,7 @@ class GeodesicPlanner(MotionPlanner):
         t0 = time.perf_counter()
         entry = {"free": grid_free(checker, grid, extra), "solver": None, "cost": None}
         if self.repulsion is not None:
-            entry["cost"] = self.repulsion(grid, entry["free"])
+            entry["cost"] = self.repulsion(grid, entry["free"], checker)
         self.stats["grid_time_s"] += time.perf_counter() - t0
         self.stats["grid_builds"] += 1
         if key is not None:

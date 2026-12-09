@@ -59,7 +59,18 @@ class PersonRepulsion:
             return np.ones_like(gap)
         return np.minimum(1.0 + self.beta / np.maximum(gap, self.eps) ** 2, self.cap)
 
-    def __call__(self, grid, free):
+    def _parts(self, checker=None):
+        """(robot, finger_offset, held) to use: the checker's own when it is given (so the
+        cost follows what the arm carries in each phase of a task), else this object's."""
+        if checker is not None and hasattr(checker, "finger_offset"):
+            return checker.robot, checker.finger_offset, checker.held
+        return self.robot, self.finger_offset, self.held
+
+    def gap(self, Q, checker=None):
+        robot, finger, held = self._parts(checker)
+        return arm_person_gap(robot, self.human, Q, finger, held, self.t)
+
+    def __call__(self, grid, free, checker=None):
         import time
         t0 = time.perf_counter()
         cost = np.ones(grid.size)
@@ -67,11 +78,63 @@ class PersonRepulsion:
         if self.beta != 0.0:
             for k in range(0, len(cells), self.chunk):
                 part = cells[k:k + self.chunk]
-                gap = arm_person_gap(self.robot, self.human, grid.points(part), self.finger_offset,
-                                     self.held, self.t)
-                cost[part] = self.cost_of_gap(gap)
+                cost[part] = self.cost_of_gap(self.gap(grid.points(part), checker))
         self.last_time = time.perf_counter() - t0
         return cost
+
+    def path_cost(self, path, checker=None, samples=10):
+        """(integral of cost along the joint-space path, smallest gap) for a list of poses."""
+        P = np.asarray(path, float)
+        if len(P) < 2:
+            g = self.gap(P, checker)
+            return 0.0, float(g.min())
+        dense = densify_path(P, samples)
+        steps = np.linalg.norm(np.diff(dense, axis=0), axis=1)
+        gap = self.gap(dense, checker)
+        c = self.cost_of_gap(gap)
+        return float(np.sum(steps * 0.5 * (c[:-1] + c[1:]))), float(gap.min())
+
+
+def densify_path(P, samples=10):
+    """The poses of P with `samples` evenly spaced poses on every segment (end included)."""
+    P = np.asarray(P, float)
+    return np.concatenate([a + np.linspace(0, 1, samples, endpoint=False)[:, None] * (b - a)
+                           for a, b in zip(P[:-1], P[1:])] + [P[-1:]])
+
+
+def cost_aware_shortcut(path, edge_valid, repulsion, checker, iterations, rng):
+    """Like planner.shortcut_path, but a shortcut is only taken if it is collision-free
+    AND does not make the motion more "repulsive-expensive" than the part it replaces
+    AND does not bring the arm closer to the person than that part did. An ordinary
+    shortcut would straighten the path back towards the person."""
+    path = [np.asarray(q, float) for q in path]
+    for _ in range(iterations):
+        if len(path) < 3:
+            break
+        seg = np.linalg.norm(np.diff(np.array(path), axis=0), axis=1)
+        cum = np.concatenate([[0.0], np.cumsum(seg)])
+        total = cum[-1]
+        if total < 1e-9:
+            break
+        s1, s2 = np.sort(rng.uniform(0.0, total, 2))
+        i1 = int(np.searchsorted(cum, s1, side="right") - 1)
+        i2 = int(np.searchsorted(cum, s2, side="right") - 1)
+        i1, i2 = min(i1, len(path) - 2), min(i2, len(path) - 2)
+        if i1 == i2:
+            continue
+        q1 = path[i1] + (path[i1 + 1] - path[i1]) * (s1 - cum[i1]) / max(seg[i1], 1e-12)
+        q2 = path[i2] + (path[i2 + 1] - path[i2]) * (s2 - cum[i2]) / max(seg[i2], 1e-12)
+        if not edge_valid(q1, q2):
+            continue
+        old_cost, old_gap = repulsion.path_cost([q1] + path[i1 + 1:i2 + 1] + [q2], checker)
+        new_cost, new_gap = repulsion.path_cost([q1, q2], checker)
+        if new_cost <= old_cost + 1e-12 and new_gap >= old_gap - 1e-9:
+            path = path[:i1 + 1] + [q1, q2] + path[i2 + 1:]
+    clean = [path[0]]
+    for q in path[1:]:
+        if np.linalg.norm(q - clean[-1]) > 1e-6:
+            clean.append(q)
+    return clean
 
 
 def static_person(x, name="Person", **kw):
