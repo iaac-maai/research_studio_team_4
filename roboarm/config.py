@@ -151,7 +151,13 @@ GEODESIC_METHOD = "heat"          # "heat" (Crane et al. 2013) or "dijkstra" (ex
 GEODESIC_CELL_RAD = 0.08          # grid cell (rad) on every joint axis: 40 x 66 x 66 cells for this arm
 GEODESIC_EXTRA_MARGINS = (0.02, 0.05, 0.10)  # m of clearance grid cells need ABOVE the checker's margin,
                                              # tried in turn until the path is valid (see geodesic.py)
-GEODESIC_CACHE_SIZE = 4           # scenes (free cells + factorised heat matrices) one planner remembers;
+# Moving goal (moving_goal.py): the drop point slides along table B like a tray on a conveyor.
+MOVING_GOAL_BELT = (2.55, 3.05)   # m: x range of the tray's centre (the arm, holding the box, reaches x <= ~3.05)
+MOVING_GOAL_PERIOD = 0.5          # s between checks / replans (also when the current path ends)
+MOVING_GOAL_TOLERANCE = 0.05      # m: tool this close to the target = caught
+MOVING_GOAL_DT = 0.02             # s: simulation step
+MOVING_GOAL_TIMEOUT = 30.0        # simulated s before a run counts as failed
+GEODESIC_CACHE_SIZE = 4          # scenes (free cells + factorised heat matrices) one planner remembers;
                                   # 0 = map the free cells again for every query
 RRT_STEP_SIZE = 0.30              # max joint-space distance of one tree extension (rad)
 MAX_ITERATIONS = 15000            # samples per RRT-Connect query
