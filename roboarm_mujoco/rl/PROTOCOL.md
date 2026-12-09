@@ -230,6 +230,20 @@ until the team agrees.
   range (about 3 to 5 rad), so small distances were hard to see. They are now divided by
   0.5 rad and capped at -1..1 (`GOAL_SCALE`). Models from before this change
   must not be used with the new environment.
+  - 2026-12-02: first split with the new observation (`GOAL_SCALE` 0.5), 3 seeds:
+  **pipeline check, not a result**. Kinematic backend; train on `easy` only;
+  200 704 steps per seed (240-304 s each), seeds 0, 1, 2, SB3 PPO defaults;
+  code `8c26b7c`, no uncommitted changes. Folders
+  `ppo_goal_scale_easy_seed{0,1,2}_20261202_12*` (seed 2: `..._123639`; the
+  extra seed-2 run `..._124414` had uncommitted changes and is not used).
+  Compared on evaluation seeds 1000-1099, all six layouts:
+  `compare_20261202_125348/report.md` (code `ca7b0ca`, clean). Success %,
+  PPO seeds 0 / 1 / 2, going straight, RRT-Connect: `easy` 94 / 92 / 89,
+  95, 100; `cluttered_hard` 12 / 10 / 9, 17, 97 (RRT within 200 steps: 75).
+  PPO never beats going straight; on `cluttered_hard` 88-91 of 100 PPO
+  episodes end in collision. Expected: `easy` has no obstacles to learn from.
+  `compare_20261202_124246` is an earlier run of the same comparison, made
+  with uncommitted changes; use `..._125348`.
 - 2026-12-03: distance sensors added as an option (`--sensors`, 30 numbers
   instead of 12), and training on several layouts (`--layouts`). Planned
   experiment, **not run yet**: the second split (train on `easy`,
