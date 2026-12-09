@@ -276,3 +276,27 @@ until the team agrees.
   very probably used the **old** `one_obstacle.csv` (ball not raised).
   Both models trained on it, so they must be trained again before any
   `one_obstacle` number is reported.
+- 2026-12-09: **geodesic reward** added, branch `rl/geodesic-reward` (with `main`
+  merged, which brings `roboarm/geodesic.py` from PR #28; needs scipy).
+  `ReachEnv(reward="geodesic")` / `train_ppo --reward geodesic`: the progress term
+  measures the distance to the goal along the shortest collision-free route
+  (heat method, Crane, Weischedel & Wardetzky 2013; grid 0.08 rad, cells need
+  0.01 m above the checker's margin; trilinear interpolation; within one cell
+  of the goal the straight line to the exact goal). Everything else is
+  unchanged: observation, tasks, success, collision, step cost, PPO settings.
+  `"straight"` stays the default. The reward keeps the same form as before,
+  `PROGRESS x (distance before - after)`, so only the distance changes (not
+  Emma's suggested `gamma x Phi(s') - Phi(s)`, which would also change the
+  form). Tasks where the grid does not connect start and goal use the straight
+  line for that episode (`info["reward_distance"]`); measured on evaluation
+  seeds 1000-1099, about 0 / 3 / 15 % of tasks on `easy` / `one_obstacle` /
+  `cluttered` and 12-17 % on the held-out layouts. Smoke test (pipeline only,
+  2048 steps): `ppo_smoke_geodesic_easy-one_obstacle-cluttered_seed0_20261209_235058`;
+  building the three maps took about 130 s and peak memory was 7.1 GB, so
+  geodesic runs go one at a time on a 16 GB laptop.
+  Planned, **not run yet**: train on `easy`, `one_obstacle`, `cluttered`,
+  1 000 000 steps per seed, seeds 0, 1, 2, no sensors, (a) geodesic reward and
+  (b) straight reward again (same code and current `one_obstacle.csv`, as the
+  baseline). Then `compare.py` on all six layouts, evaluation seeds 1000-1099,
+  against going straight and RRT-Connect. Caveat for the report: with the
+  geodesic reward PPO gets the planner's map as a hint during training.

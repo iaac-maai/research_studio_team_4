@@ -10,6 +10,10 @@ With and without distance sensors, same layouts, steps and seed:
     python -m roboarm_mujoco.rl.train_ppo --steps 1000000 --seed 0 --label split2 --layouts easy,one_obstacle,cluttered
     python -m roboarm_mujoco.rl.train_ppo --steps 1000000 --seed 0 --label split2 --layouts easy,one_obstacle,cluttered --sensors
 
+With the geodesic reward (progress measured along the shortest collision-free route, geodesic_reward.py):
+
+    python -m roboarm_mujoco.rl.train_ppo --steps 1000000 --seed 0 --label split2 --layouts easy,one_obstacle,cluttered --reward geodesic
+
 Every run makes a new folder rl/results/ppo_<label>[_sensors]_<layouts>_seed<seed>_<date>_<time>/ with
     config.json          settings, seeds, versions, git commit, hardware, training time
     training.monitor.csv one row per training episode (the learning curve)
@@ -56,8 +60,9 @@ def layout_path(name):
     return arm_env.EASY.with_name(f"{name}.csv")
 
 
-def method_name(sensors):
-    return "ppo_sensors" if sensors else "ppo"
+def method_name(sensors, reward="straight"):
+    """ppo, ppo_sensors, ppo_geodesic or ppo_geodesic_sensors."""
+    return "ppo" + "_geodesic" * (reward == "geodesic") + "_sensors" * bool(sensors)
 
 
 def describe(args):
@@ -65,8 +70,15 @@ def describe(args):
     # New (untracked) files count too, but only code and layouts: not results.
     changes = git("status", "--porcelain", "--untracked-files=all", "--",
                   ":/*.py", ":/roboarm_mujoco/environments/*.csv")
-    return {
-        "method": method_name(args.sensors), "label": args.label, "backend": "kinematic", "layouts": args.layouts, "sensors": args.sensors,
+    reward = getattr(args, "reward", "straight")
+    extra = {}
+    if reward == "geodesic":
+        from roboarm_mujoco.rl import geodesic_reward as g
+        extra = {"geodesic": {"cell_rad": g.GEODESIC_CELL, "extra_margin_m": g.GEODESIC_EXTRA, "method": "heat",
+                              "scipy": version("scipy")}}
+    return extra | {
+        "method": method_name(args.sensors, reward), "reward": reward,
+        "label": args.label, "backend": "kinematic", "layouts": args.layouts, "sensors": args.sensors,
         "training_seed": args.seed, "requested_steps": args.steps,
         "eval_seeds": [EVAL_SEEDS.start, EVAL_SEEDS.stop - 1],
         "git_commit": git("rev-parse", "HEAD"),
@@ -109,6 +121,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, required=True, help="training seed (protocol: 0, 1, 2)")
     p.add_argument("--layouts", default="easy", help="training layouts, e.g. easy,one_obstacle,cluttered")
     p.add_argument("--sensors", action="store_true", help="let PPO see the nearest obstacles")
+    p.add_argument("--reward", choices=arm_env.REWARDS, default="straight",
+                   help="distance the progress reward uses: straight line (default) or geodesic")
     p.add_argument("--label", default="pipeline_check")
     p.add_argument("--results", default=str(HERE / "results"), help="folder for the results")
     args = p.parse_args(argv)
@@ -124,12 +138,14 @@ def main(argv=None):
         p.error(f"layout not found: {missing}")
 
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
-    folder = Path(args.results) / (f"ppo_{args.label}{'_sensors' * args.sensors}_{'-'.join(args.layouts)}"
+    folder = Path(args.results) / (f"ppo_{args.label}{'_geodesic' * (args.reward == 'geodesic')}"
+                                   f"{'_sensors' * args.sensors}_{'-'.join(args.layouts)}"
                                    f"_seed{args.seed}_{stamp}")
     folder.mkdir(parents=True)          # fails instead of overwriting
     config = describe(args)
 
-    env = Monitor(ReachEnv([layout_path(n) for n in args.layouts], sensors=args.sensors), str(folder / "training"),
+    env = Monitor(ReachEnv([layout_path(n) for n in args.layouts], sensors=args.sensors, reward=args.reward),
+                  str(folder / "training"),
                   info_keywords=("layout", "outcome", "is_success", "steps"))
     model = PPO("MlpPolicy", env, seed=args.seed, device="cpu", verbose=1)
     config["ppo"] = {k: getattr(model, k) for k in ("learning_rate", "n_steps", "batch_size", "n_epochs", "gamma",
@@ -149,7 +165,7 @@ def main(argv=None):
     env.close()
     model.save(folder / "model.zip")
 
-    rows, method = [], method_name(args.sensors)
+    rows, method = [], method_name(args.sensors, args.reward)
     for name in args.layouts:
         rows += evaluate(method, lambda _env, obs: model.predict(obs, deterministic=True)[0], layout_path(name),
                          args.seed, sensors=args.sensors)

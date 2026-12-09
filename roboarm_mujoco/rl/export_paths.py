@@ -59,7 +59,7 @@ def main(argv=None):
     models, trained_on = compare.load_models([args.model])       # same checks as compare.py
     if len(models) != 1:
         p.error("--model must match exactly one result folder")
-    (sensors, training_seed), (folder, model) = next(iter(models.items()))
+    (sensors, training_seed, reward), (folder, model) = next(iter(models.items()))
     seeds = list(EVAL_SEEDS)[:args.tasks]
 
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
@@ -87,7 +87,7 @@ def main(argv=None):
     config = {
         "status": "pipeline check, not a result (PROTOCOL.md)",
         "model_folder": str(Path(folder).resolve()), "trained_on": trained_on, "sensors": sensors,
-        "training_seed": training_seed, "layout": args.layout, "task_seeds": seeds,
+        "training_seed": training_seed, "reward": reward, "layout": args.layout, "task_seeds": seeds,
         "backend": "kinematic", "policy": "deterministic",
         "columns": {"t": "s (simulated)", "q1": "rad", "q2": "rad", "q3": "rad"},
         "control_dt_s": arm_env.S.CONTROL_DT, "max_joint_speed_rad_s": arm_env.S.MAX_JOINT_SPEED,

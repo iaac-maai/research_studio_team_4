@@ -21,6 +21,10 @@ Action (3 numbers, -1..1)
 Reward
     + PROGRESS x (distance to goal before - after), in rad (straight-line joint distance)
     - STEP_COST every step, + SUCCESS_REWARD at the goal, - COLLISION_COST on collision
+    ReachEnv(reward="geodesic") measures the distance along the shortest collision-free
+    route instead (heat method, see geodesic_reward.py); everything else is the same.
+    Tasks the geodesic grid cannot connect use the straight line for that episode
+    (info["reward_distance"]). Building the map takes up to 1.5 min per layout.
 End of an episode (info["outcome"])
     "success"    every joint within TOLERANCE of the goal, no collision
     "collision"  the backend's in_collision() is True (wins over success)
@@ -47,6 +51,7 @@ PROGRESS = 1.0
 STEP_COST = 0.01
 SUCCESS_REWARD = 10.0
 COLLISION_COST = 10.0
+REWARDS = ("straight", "geodesic")
 BASE_OBS, SENSOR_OBS = 12, 18
 GOAL_SCALE = 0.5          # rad: an angle left of this size or more is seen as 1
 TCP_SCALE = 5.0           # m, about the arm's reach
@@ -84,10 +89,11 @@ def sample_task(backend, rng, max_tries=10000):
 class ReachEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, layout_csv=EASY, backend=None, sensors=False):
+    def __init__(self, layout_csv=EASY, backend=None, sensors=False, reward="straight"):
         """layout_csv: one path or a list of paths.
         backend: any robot whose reset() has q_start (default: KinematicSim).
-        sensors: also see the nearest obstacles; the backend needs sense()."""
+        sensors: also see the nearest obstacles; the backend needs sense().
+        reward: "straight" (default) or "geodesic"; the backend needs roboarm's checker."""
         self.layouts = [str(f) for f in (layout_csv if isinstance(layout_csv, (list, tuple)) else [layout_csv])]
         if not self.layouts:
             raise ValueError("give at least one layout")
@@ -95,6 +101,12 @@ class ReachEnv(gym.Env):
         self.sensors = bool(sensors)
         if self.sensors and not hasattr(self.backend, "sense"):
             raise ValueError("this backend has no distance sensors (sense())")
+        if reward not in REWARDS:
+            raise ValueError(f"reward must be one of {REWARDS}")
+        if reward == "geodesic" and not hasattr(self.backend, "_checker"):
+            raise ValueError("the geodesic reward needs a backend with roboarm's collision checker")
+        self.reward = reward
+        self._fields = {}               # layout -> GeodesicField, built on first use
         self.layout = self.layouts[0]
         self.backend.reset(layout_csv=self.layout)
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, shape=(BASE_OBS + SENSOR_OBS * self.sensors,), dtype=np.float32)
@@ -104,6 +116,25 @@ class ReachEnv(gym.Env):
     # ------------------------------------------------------------ helpers
     def _distance(self):
         return float(np.linalg.norm(self.q_goal - self._q))
+
+    def _field(self):
+        """The geodesic field of the current layout (built once per layout)."""
+        if self.layout not in self._fields:
+            from roboarm_mujoco.rl.geodesic_reward import GeodesicField     # needs scipy: only imported here
+            b = self.backend
+            self._fields[self.layout] = GeodesicField(b._checker, b.lower, b.upper)
+        return self._fields[self.layout]
+
+    def _progress_distance(self):
+        """Distance to the goal that the progress reward uses (rad). Geodesic: if the
+        arm is in a region the grid does not connect to the goal, the last value is kept
+        (no progress reward there); episodes that start unconnected use the straight line."""
+        if self.reward == "straight" or not self._geodesic_ok:
+            return self._distance()
+        d = self._field()(self._q)
+        if np.isfinite(d):
+            self._last_geodesic = d
+        return self._last_geodesic
 
     def _obs(self, state):
         b = self.backend
@@ -130,6 +161,7 @@ class ReachEnv(gym.Env):
             "joint_path_length_rad": self._joint_path,
             "tcp_path_length_m": self._tcp_path,
             "final_tcp_error_m": float(np.linalg.norm(state["tcp"] - self._tcp_goal)),
+            "reward_distance": "geodesic" if self.reward == "geodesic" and self._geodesic_ok else "straight",
         }
 
     # ------------------------------------------------------------ Gymnasium
@@ -156,6 +188,12 @@ class ReachEnv(gym.Env):
         self._target = self._q.copy()
         self._speed = np.zeros(3)
         self._steps, self._joint_path, self._tcp_path = 0, 0.0, 0.0
+        self._geodesic_ok = False
+        if self.reward == "geodesic":
+            field = self._field()
+            field.set_goal(self.q_goal)
+            self._last_geodesic = field(self._q)
+            self._geodesic_ok = bool(np.isfinite(self._last_geodesic))
         self._outcome = None
         return self._obs(state), self._info(state)
 
@@ -168,7 +206,7 @@ class ReachEnv(gym.Env):
         b = self.backend
         self._target = np.clip(self._target + MAX_STEP * np.clip(action, -1.0, 1.0), b.lower, b.upper)
 
-        before = self._distance()
+        before = self._progress_distance()
         state = b.step(self._target)
         self._joint_path += float(np.linalg.norm(state["q"] - self._q))
         self._tcp_path += float(np.linalg.norm(state["tcp"] - self._tcp))
@@ -176,7 +214,7 @@ class ReachEnv(gym.Env):
         self._q, self._tcp = state["q"], state["tcp"]
         self._steps += 1
 
-        reward = PROGRESS * (before - self._distance()) - STEP_COST
+        reward = PROGRESS * (before - self._progress_distance()) - STEP_COST
         if b.in_collision():
             self._outcome = "collision"
             reward -= COLLISION_COST

@@ -5,7 +5,8 @@ From the repository root:
     python -m roboarm_mujoco.rl.compare --models "roboarm_mujoco/rl/results/ppo_split2_*"
 
 All models must have the same training layouts. Models with sensors are
-reported as "ppo_sensors", models without as "ppo".
+reported as "ppo_sensors", models without as "ppo"; models trained with the
+geodesic reward as "ppo_geodesic" (or "ppo_geodesic_sensors").
 
 It makes a new folder rl/results/compare_<date>_<time>/ with
     episodes.csv   one row per method, layout and task
@@ -152,7 +153,7 @@ def report(rows, train_layouts=("easy",)):
 
 
 def load_models(patterns):
-    """({(sensors, training seed): (folder, model)}, training layouts).
+    """({(sensors, training seed, reward): (folder, model)}, training layouts).
 
     Refuses models made with another observation or task, or different training layouts."""
     from stable_baselines3 import PPO
@@ -170,9 +171,9 @@ def load_models(patterns):
         if trained_on is not None and set(layouts) != set(trained_on):
             raise ValueError(f"{folder}: trained on {layouts}, another model on {trained_on}")
         trained_on = layouts
-        key = (sensors, config["training_seed"])
+        key = (sensors, config["training_seed"], config.get("reward", "straight"))   # older runs: straight
         if key in models:
-            raise ValueError(f"two {method_name(sensors)} models for training seed {key[1]}: "
+            raise ValueError(f"two {method_name(sensors, key[2])} models for training seed {key[1]}: "
                              f"{models[key][0]} and {folder}")
         models[key] = (folder, PPO.load(Path(folder) / "model.zip", device="cpu"))
     if not models:
@@ -205,7 +206,7 @@ def main(argv=None):
     config = describe(argparse.Namespace(label="compare", layouts=[], sensors=False, seed="", steps=""))
     for key in ("method", "label", "sensors", "training_seed", "requested_steps"):
         del config[key]
-    config.update(models={f"{method_name(v)} seed {s}": Path(f).name for (v, s), (f, _) in models.items()},
+    config.update(models={f"{method_name(v, r)} seed {s}": Path(f).name for (v, s, r), (f, _) in models.items()},
                   training_layouts=trained_on, layouts=[f.stem for f in layouts],
                   eval_seeds=[seeds.start, seeds.stop - 1],
                   rrt={"max_iterations": rcfg.MAX_ITERATIONS, "step_size": rcfg.RRT_STEP_SIZE,
@@ -214,8 +215,8 @@ def main(argv=None):
 
     rows = []
     for layout in layouts:
-        for (sensors, seed), (_, model) in models.items():
-            rows += evaluate(method_name(sensors), lambda _env, obs, m=model: m.predict(obs, deterministic=True)[0],
+        for (sensors, seed, reward), (_, model) in models.items():
+            rows += evaluate(method_name(sensors, reward), lambda _env, obs, m=model: m.predict(obs, deterministic=True)[0],
                              layout, seed, seeds, sensors)
         rows += evaluate("straight", straight_action, layout, "", seeds)
         rows += run_rrt(layout, seeds)

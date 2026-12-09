@@ -62,7 +62,12 @@ def test_models_with_and_without_sensors(tmp_path, monkeypatch):
     make_model_folder(tmp_path / "blind", layouts=three, sensors=False)
     make_model_folder(tmp_path / "seeing", layouts=three, sensors=True, env={"SENSOR_RANGE": arm_env.SENSOR_RANGE})
     models, trained_on = compare.load_models([str(tmp_path / "*")])
-    assert set(models) == {(False, 0), (True, 0)} and trained_on == three
+    assert set(models) == {(False, 0, "straight"), (True, 0, "straight")} and trained_on == three
+    make_model_folder(tmp_path / "geodesic", layouts=three, sensors=False, reward="geodesic")
+    models, _ = compare.load_models([str(tmp_path / "*")])
+    assert (False, 0, "geodesic") in models and len(models) == 3
+    (tmp_path / "geodesic" / "config.json").unlink()
+    (tmp_path / "geodesic").rmdir()
     make_model_folder(tmp_path / "old", layout="easy.csv", training_seed=1)     # format before sensors
     assert compare.load_models([str(tmp_path / "old")])[1] == ["easy"]
     with pytest.raises(ValueError, match="trained on"):
