@@ -230,7 +230,7 @@ until the team agrees.
   range (about 3 to 5 rad), so small distances were hard to see. They are now divided by
   0.5 rad and capped at -1..1 (`GOAL_SCALE`). Models from before this change
   must not be used with the new environment.
-  - 2026-12-02: first split with the new observation (`GOAL_SCALE` 0.5), 3 seeds:
+- 2026-12-02: first split with the new observation (`GOAL_SCALE` 0.5), 3 seeds:
   **pipeline check, not a result**. Kinematic backend; train on `easy` only;
   200 704 steps per seed (240-304 s each), seeds 0, 1, 2, SB3 PPO defaults;
   code `8c26b7c`, no uncommitted changes. Folders
