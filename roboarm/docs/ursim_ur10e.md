@@ -6,6 +6,7 @@ Robots' offline simulator, through the `ur_rtde` Python library.
 - **Nothing here is for the real robot.** Using the lab's UR10e needs the lab's own procedure (see the last section).
 - Every step marked **⚠️ check** could not be confirmed in official documentation when this guide was written (2026-12-01).
 - **✅ Tested 2026-12-09** on an Apple Silicon Mac (Docker Desktop 29.10, URSim image `latest` = PolyScope 5.26.3, also 5.21.3, `ur_rtde` 1.6.6 on Python 3.14): the whole guide works end to end. The ✅ notes below give what the test showed. The short version is [Quick start (tested)](#quick-start-tested).
+- **✅ Also tested 2026-12-09 on Windows** (Docker Desktop, URSim 5.21.3 started with `ROBOT_MODEL=UR10`, `ur_rtde` 1.6.6): the full `ur10e_send.py` pick-and-place ran 65 moves in 64 s at 0.10 rad/s with no protective stops or safety violations. One run lost the connection near the end, possibly because of Docker on Windows; the next run was clean (see [Troubleshooting](#troubleshooting)). On Windows too, a fresh URSim needs **Confirm Safety Configuration** once before it accepts control.
 
 ## Quick start (tested)
 
@@ -129,7 +130,7 @@ python ur10e_send.py --host 127.0.0.1 --execute               # 2) run the whole
 - **Start position:** if the robot isn't at the first waypoint (within 2°), it refuses to start and asks for `--to-start` first.
 - **How it sends the path:** one `moveJ(q, speed, acceleration)` per waypoint, the documented single-target form. The robot stops briefly at each waypoint. The "path" form of `moveJ` was not used because its element order isn't documented for `moveJ`.
 - **Stopping:** `Ctrl+C` calls `stopJ(2.0)`, then `stopScript()`, and disconnects.
-- **The gripper is not commanded:** grasp and release are only printed.
+- **The gripper is not commanded:** grasp and release are only printed. This is still the case on both setups tested (Mac and Windows).
 - **The person is not seen:** the path is planned for the empty cell. Live replanning around a person needs a sensor, so it is future work.
 
 ## Troubleshooting
@@ -140,6 +141,7 @@ python ur10e_send.py --host 127.0.0.1 --execute               # 2) run the whole
 | PolyScope shows a UR5e; the Dashboard's `get robot model` answers `UR5` | You wrote `ROBOT_MODEL=UR10e`. Use `UR10`. |
 | `Cannot connect to the Docker daemon` | Docker Desktop isn't running: `open -a Docker`, then wait until `docker info` answers. |
 | `pip install pygame` fails on Python 3.14 | Use `pip install pygame-ce`, or Python 3.12. |
+| The connection drops near the end of a run (seen once on Windows + Docker Desktop) | Cause unknown, possibly Docker networking on Windows. Rerun: `--to-start` first if the robot isn't at the first waypoint. The next run was clean. |
 
 ## 6. The real UR10e: NOT from this script without the lab
 
