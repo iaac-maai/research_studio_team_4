@@ -75,7 +75,8 @@ class PlanningFailed(Exception):
 class TaskPlanner:
     def __init__(self, robot, env, max_iterations=cfg.MAX_ITERATIONS, rng=None,
                  cancel_event=None, shortcut_iterations=cfg.SHORTCUT_ITERATIONS,
-                 return_home=cfg.RETURN_HOME, backend=None, ik_mode=None, singularity_penalty=None):
+                 return_home=cfg.RETURN_HOME, backend=None, ik_mode=None, singularity_penalty=None,
+                 repulsion=None):
         self.robot = robot
         self.env = env
         self.max_iterations = int(max_iterations)
@@ -84,6 +85,14 @@ class TaskPlanner:
         self.shortcut_iterations = shortcut_iterations
         self.return_home = return_home
         self.planner = make_planner(backend)
+        # Optional repulsive cost around a person (repulsion.PersonRepulsion): only with a
+        # geodesic backend; paths are then shortcut without raising that cost.
+        self.repulsion = repulsion
+        if repulsion is not None:
+            from geodesic import GeodesicPlanner
+            if not isinstance(self.planner, GeodesicPlanner):
+                raise ValueError("repulsion needs a geodesic backend (geodesic_heat or geodesic_dijkstra)")
+            self.planner.repulsion = repulsion
         self.grasp_angle = np.radians(cfg.GRASP_ANGLE_DEG)
         self.home = np.radians(cfg.HOME_CONFIG_DEG[:robot.n_joints])
         self._stats = {"iterations": 0, "nodes": 0, "rrt_time": 0.0, "queries": 0}
@@ -122,7 +131,11 @@ class TaskPlanner:
         if not res.success:
             raise PlanningFailed(f"{label}: {res.message}")
         raw = np.array(res.path)
-        if self.shortcut_iterations > 0:
+        if self.shortcut_iterations > 0 and self.repulsion is not None:
+            from repulsion import cost_aware_shortcut
+            smooth = np.array(cost_aware_shortcut(res.path, checker.edge_valid, self.repulsion, checker,
+                                                  self.shortcut_iterations, self.rng))
+        elif self.shortcut_iterations > 0:
             smooth = np.array(shortcut_path(res.path, checker.edge_valid, self.shortcut_iterations, self.rng))
         else:
             smooth = raw
