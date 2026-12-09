@@ -1,0 +1,11 @@
+task_seed,outcome,steps,final_tcp_error_m,file
+1000,success,38,0.1449692081245521,easy_task1000_success.csv
+1001,success,29,0.05168424747371418,easy_task1001_success.csv
+1002,success,26,0.07568606967520246,easy_task1002_success.csv
+1003,success,124,0.08987143326941466,easy_task1003_success.csv
+1004,success,118,0.056971476310484735,easy_task1004_success.csv
+1005,collision,40,1.9259628726762061,easy_task1005_collision.csv
+1006,success,70,0.2320020886354635,easy_task1006_success.csv
+1007,success,37,0.0772839852412042,easy_task1007_success.csv
+1008,collision,71,0.9172586206166418,easy_task1008_collision.csv
+1009,success,94,0.06468270589691165,easy_task1009_success.csv
