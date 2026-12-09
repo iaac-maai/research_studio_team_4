@@ -143,9 +143,16 @@ PREDICTION_MAX_SPEED = 1.4       # m/s: fastest the person can walk ("reachable"
 # --------------------------------------------------------------------------- #
 # Motion planning
 # --------------------------------------------------------------------------- #
-PLANNER_BACKEND = "rrt_connect"   # "rrt_connect" (built-in) or "ompl" (optional)
+PLANNER_BACKEND = "rrt_connect"   # "rrt_connect" (built-in), "ompl" (optional), "geodesic_heat" or "geodesic_dijkstra"
 OMPL_ALGORITHM = "RRTConnect"     # any OMPL geometric planner: RRTConnect, RRT, PRM, KPIECE1, BITstar...
 OMPL_TIME_LIMIT = 10.0            # seconds per query (OMPL stops on time, not iterations)
+# Geodesic planner (geodesic.py): shortest path on a joint-space grid, by the heat method or Dijkstra.
+GEODESIC_METHOD = "heat"          # "heat" (Crane et al. 2013) or "dijkstra" (exact on the grid)
+GEODESIC_CELL_RAD = 0.08          # grid cell (rad) on every joint axis: 40 x 66 x 66 cells for this arm
+GEODESIC_EXTRA_MARGINS = (0.02, 0.05, 0.10)  # m of clearance grid cells need ABOVE the checker's margin,
+                                             # tried in turn until the path is valid (see geodesic.py)
+GEODESIC_CACHE_SIZE = 4           # scenes (free cells + factorised heat matrices) one planner remembers;
+                                  # 0 = map the free cells again for every query
 RRT_STEP_SIZE = 0.30              # max joint-space distance of one tree extension (rad)
 MAX_ITERATIONS = 15000            # samples per RRT-Connect query
 ITERATION_SLIDER_RANGE = (200, 20000)

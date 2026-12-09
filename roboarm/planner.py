@@ -233,8 +233,12 @@ def shortcut_path(path, edge_valid, iterations, rng):
 
 
 def make_planner(backend=None):
-    """Planner factory. backend: "rrt_connect" (built-in) or "ompl" (needs `pip install ompl`)."""
+    """Planner factory. backend: "rrt_connect" (built-in), "ompl" (needs `pip install ompl`),
+    "geodesic_heat" or "geodesic_dijkstra" (geodesic.py, grid shortest path)."""
     backend = backend or cfg.PLANNER_BACKEND
+    if backend in ("geodesic_heat", "geodesic_dijkstra"):
+        from geodesic import GeodesicPlanner
+        return GeodesicPlanner(method=backend.split("_", 1)[1])
     if backend == "ompl":
         from ompl_backend import OMPLPlanner
         return OMPLPlanner()

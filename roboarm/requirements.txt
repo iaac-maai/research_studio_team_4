@@ -1,5 +1,6 @@
 numpy>=1.24
 pygame>=2.5
+scipy>=1.10        # sparse solvers and Dijkstra for the geodesic planner (geodesic.py)
 
 # Tests
 pytest>=7

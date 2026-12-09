@@ -12,7 +12,7 @@ An interactive simulator in which a fixed three-joint arm picks up a box at **A*
 
 ```bash
 cd roboarm
-pip install -r requirements.txt     # numpy, pygame, pytest
+pip install -r requirements.txt     # numpy, pygame, scipy, pytest
 python main.py                      # opens the simulator
 python -m pytest -q                 # 43 tests, about 20 s
 ```
@@ -81,6 +81,7 @@ Every adjustable number (sizes, joint limits, obstacle layout, planner settings,
 | [metrics.py](metrics.py) | Path lengths and clearances. Appends every plan to `results/metrics_log.csv`. |
 | [benchmark.py](benchmark.py) | Runs the task many times without graphics and prints statistics. This is the tool for comparing planners, or later an RL policy. |
 | [ompl_backend.py](ompl_backend.py) | Optional adapter that runs the same planning problems with the OMPL library. |
+| [geodesic.py](geodesic.py) | Grid **shortest-path planner** in joint space: Crane's heat method or Dijkstra, same interface as RRT-Connect. |
 | [tests/](tests/) | Automated checks, one file per development stage (kinematics, collision, planner, pick-and-place, simulation, OMPL). |
 
 The flow of one "Plan path" click:
@@ -228,6 +229,34 @@ python benchmark.py --planner ompl --ompl-algorithm BITstar --runs 20
 The adapter registers our collision checker as OMPL's validity checker and motion validator, so comparisons are fair: same robot, same scene, same margins. Optimising planners such as RRT\* or BIT\* trade planning time for shorter paths, which is easy to see in the benchmark CSV. (On exit, the OMPL 2.0 wheel may print harmless "nanobind: leaked …" messages.)
 
 MoveIt 2 adds what this project leaves out: 3D meshes, a real robot description (URDF), time-parameterised trajectories and execution on hardware. The concepts in this README transfer directly.
+
+### Shortest paths on a grid: the heat method (Crane) and Dijkstra
+
+[geodesic.py](geodesic.py) is a third planner with the same interface (`--planner geodesic_heat` or `geodesic_dijkstra` in `benchmark.py`). It covers the joint space with a grid (cell `GEODESIC_CELL_RAD` = 0.08 rad, 40 × 66 × 66 cells for this arm). It asks the same collision checker which cells are free, builds a "distance to the goal" map over the free cells and walks downhill on it from the start.
+
+- **Heat method** (Crane, Weischedel & Wardetzky 2013). Let heat spread from the goal for a short time, keep only the direction it came from, then find the distance whose gradient matches that direction. This takes two sparse linear solves.
+- **Dijkstra.** The exact shortest path on the grid graph (26 neighbours per cell). It is the reference, and it answers "why heat and not Dijkstra?".
+
+**Making the comparison fair.** Both planners use the same robot, scene, safety margins, IK goals and shortcutting (`TaskPlanner`) as RRT-Connect, and the same continuous edge check on the final path. A shortest path runs along the edge of the safety margin. Two neighbouring free cells can therefore each be just outside it while the straight step between them dips inside; we saw a finger go 3 cm into a beam. Grid cells therefore need extra clearance: the planner tries +0.02, +0.05 and +0.10 m (`GEODESIC_EXTRA_MARGINS`) and keeps the first that gives a valid path. Every attempt counts in the planning time. This makes geodesic paths slightly longer, so the comparison is conservative. On simple cases with a known answer, the heat distance is within 4 % (2D) and 6 % (3D) of the true distance on average, and Dijkstra within 5 % and 8 % (tests/test_geodesic.py).
+
+**Results.** These are the pick-and-place task metrics (all free-space motions, after shortcutting), computed with `benchmark.py --seed 0`, so the scenes are identical across planners. Run on a MacBook on 2026-12-03, with the three planners in parallel (wall times are inflated alike). Success is k/n with a 95 % Wilson interval; lengths are means over successful runs.
+
+| scene | planner | success | joint path (rad) | tool path (m) | free-space clearance (m) | planning time (s) |
+|---|---|---|---|---|---|---|
+| default, 10 runs | RRT-Connect | 10/10 | 26.4 | 22.7 | 0.050 | 3.5 |
+| default, 10 runs | heat | 10/10 | 21.8 | 20.3 | 0.050 | 11.3 (grid 9.2, map 0.9) |
+| default, 10 runs | Dijkstra | 10/10 | 20.8 | 20.8 | 0.050 | 11.8 (grid 10.5, map 0.07) |
+| 30 random layouts | RRT-Connect | 16/30 (36–70 %) | 22.1 | 23.2 | 0.040 | 3.3 |
+| 30 random layouts | heat | 13/30 (27–61 %) | 19.5 | 22.5 | 0.041 | 10.7 (grid 8.3, map 1.4) |
+| 30 random layouts | Dijkstra | 10/30 (19–51 %) | 18.5 | 22.8 | 0.042 | 11.5 (grid 10.3, map 0.08) |
+
+- **Shorter joint paths.** On the scenes that both solved, the heat path / RRT path ratio is 0.83 on the default scene (shorter in 10/10, 95 % bootstrap CI 0.79–0.87). On the random layouts it is 0.91 (shorter in 11/13, CI 0.86–0.95). Dijkstra gives 0.79 and 0.88. The tool (gripper) path gains less: 2–10 %.
+- **Less robust.** 14 of the 30 random layouts have no collision-free grasp or place pose, so no planner can solve them. Of the rest, RRT-Connect solved 3 that heat did not and 6 that Dijkstra did not, and the geodesic planners solved none that RRT missed. On the grid, narrow passages close up ("start not connected", 4 cases), and some steps still cut the margin even with +0.10 m.
+- **Where the time goes.** About 80 % of it is mapping free space (one collision check per cell, about 1.8 s per grid, rebuilt for every motion and every extra-margin attempt). The distance map itself takes about 0.2 s per query with heat and about 0.015 s with Dijkstra.
+- **Heat versus Dijkstra.** In this setting Dijkstra is both faster and slightly shorter than our heat implementation. The heat method's strengths are not used yet: reusing a factorised matrix for many goals (a moving target), and smooth distance on curved surfaces.
+- **Limits.** The grid has (range / cell)^n cells. That is fine for this 3-joint arm and impossible at a useful resolution for the 6 joints of a UR10e. A coarser 0.1 rad grid fails on the default scene.
+
+So the grid planners are best used as a **near-optimal reference** for RRT path quality on this arm, not as a replacement. Next to test: a moving goal (only the distance map changes, not the grid) and a smaller cell near obstacles. CSVs: `results/benchmark_{rrt_connect,geodesic_heat,geodesic_dijkstra}_{default10,random30}_20261203_102549.csv`.
 
 ### A moving person (human-aware motion planning)
 
