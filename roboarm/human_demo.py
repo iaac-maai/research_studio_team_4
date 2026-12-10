@@ -23,7 +23,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Record the moving person scene.")
     parser.add_argument("--pattern", choices=["walk", "random"], default="random",
                         help="person motion: regular back-and-forth or irregular random walk")
-    parser.add_argument("--policy", choices=["none", "stop", "replan"], default="none",
+    parser.add_argument("--policy", choices=["none", "stop", "replan", "replan_heat", "replan_repulsive"], default="none",
                         help="how the arm reacts to the person (see human_aware.py)")
     parser.add_argument("--distance", type=float, default=None,
                         help="separation (m) for stop / replan (default: config.HUMAN_MARGIN)")

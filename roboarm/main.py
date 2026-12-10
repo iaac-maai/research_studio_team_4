@@ -89,7 +89,7 @@ def main(argv=None):
                         help="add a moving obstacle that is not a person (config.MOVERS), e.g. a cart near table A")
     parser.add_argument("--mover-pattern", choices=["walk", "random"], default=None,
                         help="how the moving obstacle moves (default config.MOVER_PATTERN)")
-    parser.add_argument("--policy", choices=["none", "stop", "replan"], default=cfg.HUMAN_POLICY,
+    parser.add_argument("--policy", choices=["none", "stop", "replan", "replan_heat", "replan_repulsive"], default=cfg.HUMAN_POLICY,
                         help="how the arm reacts to the person: ignore, stop when near, or replan")
     parser.add_argument("--time", type=float, default=0.0, help="(with --screenshot) simulated seconds to run")
     parser.add_argument("--screenshot", default="", help="render off-screen, save a PNG and exit")

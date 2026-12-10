@@ -8,6 +8,11 @@ follows it, a "policy" decides every frame whether the arm may keep moving:
   stop    baseline: STOP when the person is closer than STOP_DISTANCE and wait
           until the gap is larger than RESUME_DISTANCE (hysteresis, so the arm
           does not flicker between moving and stopped at the threshold)
+  replan_heat / replan_repulsive
+          the same, but the new path comes from the heat-method geodesic on the
+          joint grid (geodesic_replan.py): the shortest path around the person's
+          safety zone, or (repulsive) the shortest in the metric 1 + beta/gap^2,
+          which keeps the arm away from the person, not just outside the margin
   replan  every REPLAN_PERIOD seconds, check whether the REST of the current
           motion still keeps HUMAN_MARGIN from the person where the person is
           NOW. If not, run RRT-Connect again from the current pose to the end of
@@ -45,7 +50,9 @@ import config as cfg
 from collision import CollisionChecker
 from planner import PlanningProblem, make_planner, shortcut_path
 
-POLICIES = ("none", "stop", "replan")
+POLICIES = ("none", "stop", "replan", "replan_heat", "replan_repulsive")
+# planner used by each replanning policy (same trigger, same checks, same shortcut budget)
+REPLAN_PLANNERS = {"replan": "rrt", "replan_heat": "heat", "replan_repulsive": "repulsive"}
 MARGIN_MODES = ("fixed", "speed", "directional", "predicted")
 
 
@@ -198,6 +205,10 @@ class HumanGuard:
             raise ValueError(f"unknown policy {policy!r}; use one of {POLICIES}")
         self.policy = policy
         self.rng = rng if rng is not None else np.random.default_rng(0)
+        self.geodesic = None
+        if REPLAN_PLANNERS.get(policy) in ("heat", "repulsive"):
+            from geodesic_replan import GeodesicReplanner
+            self.geodesic = GeodesicReplanner(REPLAN_PLANNERS[policy])
         self.reset()
 
     def reset(self):
@@ -208,7 +219,7 @@ class HumanGuard:
         self._busy = 0.0            # simulated seconds still "spent" computing (REPLAN_TIME_CHARGE)
         self._recheck = False       # check the new path as soon as the charge is paid
         self.stats = {"stops": 0, "stopped_s": 0.0, "replan_checks": 0, "replans": 0,
-                      "replans_ok": 0, "replan_compute_s": 0.0, "charged_s": 0.0}
+                      "replans_ok": 0, "replan_compute_s": 0.0, "charged_s": 0.0, "prep_s": 0.0}
 
     # ------------------------------------------------------------ helpers
     def _set_hold(self, hold, reason=""):
@@ -272,8 +283,14 @@ class HumanGuard:
             return
         self.stats["replans"] += 1
         t0 = time.perf_counter()
-        path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
-        compute = time.perf_counter() - t0
+        prep = 0.0
+        if self.geodesic is not None:
+            path, message, prep = self.geodesic.plan(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        else:
+            path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        # the one-off static map (independent of the person) is reported apart, not charged
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
         self.stats["replan_compute_s"] += compute
         self._busy = compute_charge(compute)
         self._recheck = False       # only a NEW path is checked again right after the charge

@@ -3,7 +3,7 @@ human_benchmark.py - compare how the robot reacts to a moving person.
 
 For every run k the SAME static plan (RRT-Connect, planner seed k) and the SAME
 person motion (random walk, seed k) are executed with each policy of
-human_aware.py ("none", "stop", "replan"), so differences come from the policy
+human_aware.py ("none", "stop", "replan", "replan_heat", "replan_repulsive"), so differences come from the policy
 only. Simulated time step 1/30 s, animation speed 1x, a run fails if the task is
 not finished within --timeout simulated seconds.
 
@@ -44,6 +44,9 @@ _d<distance>_<margin mode>_<date>_<time>.csv; the tags only appear when the opti
   arm_travel_rad     joint-space distance the arm actually moved (replanned detours included)
   tcp_travel_m       distance the gripper's tool centre point actually moved
   detour_ratio       arm_travel_rad / plan_length_rad (1 = the plan as made; > 1 = longer detours)
+  near_s             time the arm spent closer than NEAR_DISTANCE (0.3 m) to the person
+  prep_s             replan_heat / replan_repulsive: one-off static grid maps (independent of the
+                     person), built at the first query of each gripper state; reported, never charged
 """
 import argparse
 import copy
@@ -63,7 +66,9 @@ FIELDS = ["layout", "person", "pattern", "policy", "run", "planner_seed", "human
           "replan_compute_s", "person_wait_s", "mutual_wait_s", "patience_s", "backoffs",
           "check_period_s", "compute_charge", "charged_s", "mover", "mover_pattern", "mover_min_gap_m",
           "mover_contact_s", "mover_moving_contact_s", "plan_length_rad", "arm_travel_rad", "tcp_travel_m",
-          "detour_ratio"]
+          "detour_ratio", "near_s", "prep_s"]
+
+NEAR_DISTANCE = 0.3     # m: "near the person" (the arm closer than this to the person's body)
 
 
 def load_layout_env(path):
@@ -95,11 +100,13 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None, person
         sim.toggle_mover(mover, mover_pattern)
     sim.set_human_policy(policy)
     sim.start_pause()
-    t, min_gap, mover_gap = 0.0, float("inf"), float("inf")
+    t, min_gap, mover_gap, near = 0.0, float("inf"), float("inf"), 0.0
     while sim.state != "done" and t < timeout:
         sim.update(dt)
         t += dt
-        min_gap = min(min_gap, sim.human_clearance("person"))
+        gap = sim.human_clearance("person")
+        min_gap = min(min_gap, gap)
+        near += dt if gap < NEAR_DISTANCE else 0.0
         mover_gap = min(mover_gap, sim.human_clearance("obstacle"))
     st = sim.guard.stats
     length = plan_length(plan)
@@ -113,15 +120,16 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None, person
             "mover": mover, "mover_pattern": mover_pattern if mover != "none" else "", "mover_min_gap_m": mover_gap,
             "mover_contact_s": sim.mover_contact_time, "mover_moving_contact_s": sim.mover_moving_contact_time,
             "plan_length_rad": length, "arm_travel_rad": sim.arm_travel_rad, "tcp_travel_m": sim.tcp_travel_m,
-            "detour_ratio": sim.arm_travel_rad / length if length > 0 else float("nan")}
+            "detour_ratio": sim.arm_travel_rad / length if length > 0 else float("nan"),
+            "near_s": near, "prep_s": st.get("prep_s", 0.0)}
 
 
 def summarise(rows, policies):
     lines = ["| policy | success | task time (s, successful runs) | min gap (m) | runs with contact while moving "
              "| contact while moving (s) | contact, arm stopped (s) | stops | waiting (s) | replans ok / tried "
              "| replan compute (s) | person waiting (s) | both waiting (s) | runs hitting the mover while moving "
-             "| arm travel (rad) | detour ratio |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| arm travel (rad) | detour ratio | near the person (s) | static map, not charged (s) |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for p in policies:
         r = [x for x in rows if x["policy"] == p]
         ok = [x for x in r if x["success"]]
@@ -134,7 +142,8 @@ def summarise(rows, policies):
             f"| {sum(x['replans_ok'] for x in r)} / {sum(x['replans'] for x in r)} "
             f"| {mean('replan_compute_s'):.2f} | {mean('person_wait_s'):.1f} | {mean('mutual_wait_s'):.1f} "
             f"| {sum(x['mover_moving_contact_s'] > 0 for x in r)}/{len(r)} "
-            f"| {mean('arm_travel_rad', ok):.1f} | {mean('detour_ratio', ok):.2f} |")
+            f"| {mean('arm_travel_rad', ok):.1f} | {mean('detour_ratio', ok):.2f} "
+            f"| {mean('near_s'):.1f} | {mean('prep_s'):.1f} |")
     return "\n".join(lines)
 
 

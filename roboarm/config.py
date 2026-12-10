@@ -120,7 +120,10 @@ MOVER_SEED_OFFSET = 1000       # the mover's random seed is HUMAN_SEED + this (i
 #            resume when the gap is larger than RESUME_DISTANCE
 #   "replan" every REPLAN_PERIOD s check the rest of the current motion against
 #            the person (inflated by HUMAN_MARGIN); if unsafe, RRT-Connect again
+#   "replan_heat"       the same, new path from the heat-method geodesic (geodesic_replan.py)
+#   "replan_repulsive"  the same, in the repulsive metric 1 + REPULSIVE_BETA / gap^2
 HUMAN_POLICY = "replan"
+REPULSIVE_BETA = 0.08          # m^2: cost 2 at 28 cm from the person, 9 at 10 cm (repulsion.py; hand-picked)
 HUMAN_MARGIN = 0.2             # m kept from the person by "replan" (the base margin m0, see HUMAN_MARGIN_MODE)
 STOP_DISTANCE = 0.2            # m: "stop" halts below this gap (base value, see HUMAN_MARGIN_MODE)
 RESUME_DISTANCE = 0.4          # m: "stop" resumes above this gap (base value, see HUMAN_MARGIN_MODE)
