@@ -57,7 +57,12 @@ CONTACT_SOLREF = (0.004, 1.0)
 JOINT_KP = [60000.0, 25000.0, 4000.0]
 JOINT_KV = [4000.0, 1500.0, 160.0]
 JOINT_ARMATURE = 0.1
-MAX_JOINT_SPEED = 2.0     # rad/s, cap on the velocity reference
+MAX_JOINT_SPEED = 2.0     # rad/s: no joint target moves faster than this
+# Per control step: RobotSim.step() moves each joint's target at most this far
+# towards the requested angle (2 rad/s x 0.02 s = 0.04 rad). Before 2026-12-02
+# only the velocity reference was capped, and a large jump in the requested
+# angle made the arm move at ~10 rad/s. Shared limit for RL and RRT-Connect runs.
+MAX_JOINT_STEP = MAX_JOINT_SPEED * CONTROL_DT
 
 # --------------------------------------------------------------------------- #
 # Gripper: each finger has a position servo whose force is capped at
