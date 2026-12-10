@@ -45,6 +45,7 @@ def run(runs, backend, seed, random_layouts, max_iterations):
         plan = planner.plan_pick_and_place(home)
         m = dict(plan.metrics, message=plan.message, max_iterations=max_iterations,
                  link_lengths=" ".join(f"{v:.2f}" for v in robot.lengths))
+        m.update(getattr(planner.planner, "stats", {}))          # geodesic planners: grid vs map time
         rows.append(m)
         status = "ok  " if plan.success else "FAIL"
         print(f"run {k + 1:3d}/{runs}  {status}  {m['planning_time_s']:6.2f} s  "
@@ -67,20 +68,32 @@ def summarise(rows):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--runs", type=int, default=20)
-    p.add_argument("--planner", choices=["rrt_connect", "ompl"], default=cfg.PLANNER_BACKEND)
+    p.add_argument("--planner", choices=["rrt_connect", "ompl", "geodesic_heat", "geodesic_dijkstra"],
+                   default=cfg.PLANNER_BACKEND)
     p.add_argument("--ompl-algorithm", default=cfg.OMPL_ALGORITHM)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--max-iterations", type=int, default=cfg.MAX_ITERATIONS)
     p.add_argument("--random-layouts", action="store_true")
+    p.add_argument("--cell", type=float, default=cfg.GEODESIC_CELL_RAD,
+                   help="grid cell (rad) of the geodesic planners")
+    p.add_argument("--out", default="", help="CSV to write (default results/benchmark_<planner>.csv)")
     args = p.parse_args()
     cfg.OMPL_ALGORITHM = args.ompl_algorithm
+    cfg.GEODESIC_CELL_RAD = args.cell
     rows = run(args.runs, args.planner, args.seed, args.random_layouts, args.max_iterations)
     summarise(rows)
     os.makedirs(os.path.join(os.path.dirname(os.path.abspath(__file__)), "results"), exist_ok=True)
     name = args.planner if args.planner != "ompl" else f"ompl_{args.ompl_algorithm}"
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", f"benchmark_{name}.csv")
+    if name.startswith("geodesic"):
+        name += f"_cell{args.cell:g}"
+    out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", f"benchmark_{name}.csv")
     with open(out, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=[c for c in LOG_FIELDS if c != "timestamp"], extrasaction="ignore")
+        fields = [c for c in LOG_FIELDS if c != "timestamp"]
+        if args.planner.startswith("geodesic"):
+            fields += ["cell_rad", "grid_time_s", "map_time_s", "grid_builds"]
+            for r in rows:
+                r["cell_rad"] = args.cell
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
     print(f"\nsaved {out}")
