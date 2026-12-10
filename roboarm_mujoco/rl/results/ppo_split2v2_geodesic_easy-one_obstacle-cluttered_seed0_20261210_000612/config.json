@@ -1,0 +1,65 @@
+{
+  "geodesic": {
+    "cell_rad": 0.08,
+    "extra_margin_m": 0.01,
+    "method": "heat",
+    "scipy": "1.18.1"
+  },
+  "method": "ppo_geodesic",
+  "reward": "geodesic",
+  "label": "split2v2",
+  "backend": "kinematic",
+  "layouts": [
+    "easy",
+    "one_obstacle",
+    "cluttered"
+  ],
+  "sensors": false,
+  "training_seed": 0,
+  "requested_steps": 1000000,
+  "eval_seeds": [
+    1000,
+    1099
+  ],
+  "git_commit": "84ba9193d22ae6ec6b822f7b37e784e047c7654b",
+  "uncommitted_changes": false,
+  "env": {
+    "TOLERANCE": 0.05,
+    "MAX_STEPS": 200,
+    "MAX_STEP": 0.04,
+    "GOAL_SCALE": 0.5,
+    "SENSOR_RANGE": 1.0,
+    "PROGRESS": 1.0,
+    "STEP_COST": 0.01,
+    "SUCCESS_REWARD": 10.0,
+    "COLLISION_COST": 10.0
+  },
+  "versions": {
+    "python": "3.12.16",
+    "gymnasium": "1.4.0",
+    "stable-baselines3": "2.9.2",
+    "torch": "2.15.0",
+    "numpy": "2.5.4"
+  },
+  "hardware": {
+    "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cores": 20,
+    "system": "Windows-11-10.0.26300-SP0"
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "n_epochs": 10,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "ent_coef": 0.0,
+    "vf_coef": 0.5,
+    "max_grad_norm": 0.5,
+    "clip_range": 0.2
+  },
+  "policy": "ActorCriticPolicy(\n  (features_extractor): FlattenExtractor(\n    (flatten): Flatten(start_dim=1, end_dim=-1)\n  )\n  (pi_features_extractor): FlattenExtractor(\n    (flatten): Flatten(start_dim=1, end_dim=-1)\n  )\n  (vf_features_extractor): FlattenExtractor(\n    (flatten): Flatten(start_dim=1, end_dim=-1)\n  )\n  (mlp_extractor): MlpExtractor(\n    (policy_net): Sequential(\n      (0): Linear(in_features=12, out_features=64, bias=True)\n      (1): Tanh()\n      (2): Linear(in_features=64, out_features=64, bias=True)\n      (3): Tanh()\n    )\n    (value_net): Sequential(\n      (0): Linear(in_features=12, out_features=64, bias=True)\n      (1): Tanh()\n      (2): Linear(in_features=64, out_features=64, bias=True)\n      (3): Tanh()\n    )\n  )\n  (action_net): Linear(in_features=64, out_features=3, bias=True)\n  (value_net): Linear(in_features=64, out_features=1, bias=True)\n)",
+  "status": "finished",
+  "training_time_s": 6620.979541100001,
+  "trained_steps": 1001472
+}
