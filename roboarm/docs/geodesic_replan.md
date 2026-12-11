@@ -1,0 +1,68 @@
+# Replanning around a moving person with the heat-method geodesic
+
+Branch `feature/geodesic-replan` (local). 10–11 Dec 2026. Planar 3-joint simulation only.
+
+## What it does
+
+Two new reactions (`human_aware.py`): `replan_heat` and `replan_repulsive`. They work like
+`replan` (RRT-Connect): every 0.5 s the rest of the current motion is checked against the
+person (0.2 m margin); if it is unsafe a new path is planned from the current pose to the
+end of the motion. Only the planner changes (`geodesic_replan.py`):
+
+* **heat**: Crane's heat method on the joint grid (0.08 rad), the person's safety zone blocked.
+* **repulsive**: the same in the metric 1 + beta / gap^2 (beta = 0.08 m^2, hand-picked), so
+  the path keeps away from the person instead of grazing the margin; cost-aware shortcut.
+
+Why it can run while the person moves: of the heat method's two linear systems, only the heat
+flow depends on the metric; the Poisson matrix depends only on the static free cells and is
+factorised once (`HeatSolver.reweighted`). The person changes the cost and the blocked cells,
+so each query refactorises one matrix. Blocked cells stay in the matrices (large cost, no
+length of their own): an approximation whose paths are within 4 % of the exact grid shortest
+path in the tests; if the descent gets stuck, the exact map is built (counted in the time).
+
+Compute time is charged to the robot (`--compute-charge measured`). The one-off static map
+(independent of the person) is reported apart as `prep_s` and not charged.
+
+## Results (50 seeds, patient person: yields, backs off after 3 s; MacBook)
+
+Figure: `results/replan_comparison_20261211.png` (`replan_figure.py`).
+
+| scene | reaction | tasks in 90 s | task time (s) | within 0.3 m of person (s) | compute charged (s/run) |
+|---|---|---|---|---|---|
+| default | stop | 26/50 | 37.2 | 25.6 | 0 |
+| default | replan RRT | 44/50 | 56.8 | 2.2 | 3.3 |
+| default | replan heat | 40/50 | 54.6 | 1.7 | 1.8 |
+| default | replan repulsive | 46/50 | 55.3 | 3.0 | 1.8 |
+| one_obstacle | stop | 24/50 | 26.9 | 34.1 | 0 |
+| one_obstacle | replan RRT | 50/50 | 32.1 | 3.0 | 1.6 |
+| one_obstacle | replan heat | 50/50 | 42.7 | 2.9 | 14.2 |
+| one_obstacle | replan repulsive | 49/50 | 41.5 | 2.4 | 12.0 |
+
+No contact while the arm moved in any run. CSVs: `results/human_benchmark_yields_patience3_chargemeasured_d0.20_fixed_20261211_002506.csv`,
+`results/human_benchmark_one_obstacle_yields_patience3_chargemeasured_d0.20_fixed_20261211_142713.csv`.
+
+What the numbers support:
+* Every replanning reaction finishes far more tasks than stopping (p < 0.001 style gaps, 26 vs 40–46 and 24 vs 49–50) and keeps the arm near the person 10x less.
+* The three planners are **not distinguishable** on task success. With the compute time
+  charged as measured, runs are not exactly repeatable: the same RRT configuration gave
+  42/50 and 44/50 on two runs. Differences of 2–4 tasks are noise.
+* In the tight default cell the geodesic spends about half the compute of RRT. In the open
+  `one_obstacle` layout it is **7–9x slower** and tasks take ~10 s longer.
+
+## Limits found (say them)
+
+1. **The person blocks the end of the motion.** In the default cell ~90 % of replanning
+   attempts fail before any planner runs: the end pose of the move reaches over the person.
+   No planner can fix that; the arm waits until the person leaves. This is why planner choice
+   barely matters there.
+2. **Scaling of the direct solver.** The free grid is 22 k cells in the default cell but 86 k in
+   `one_obstacle`; one heat factorisation goes from 0.07 s to 4.8 s (3D fill-in). A coarser grid
+   (0.12 rad: 0.37 s) or an iterative solver would help; iterative solvers lose the tiny
+   far-field heat values the method needs, so this is not a free fix.
+3. **Grid resolution.** In `narrow_passage` (6 seeds) RRT replanned 21 times, the geodesic once:
+   the 0.08 rad grid does not see the gap.
+4. **Repulsive effect is small with a moving person.** Time within 0.3 m: 3.0 vs 2.2 s (default),
+   2.4 vs 3.0 s (one_obstacle). The clear static result (13.9 % -> 1.7 %, `repulsive_geodesic.md`)
+   does not carry over, because most of the near time happens while the arm waits.
+5. Planar 3-joint arm, one snapshot of the person per query (no prediction), beta hand-picked,
+   simulation only.

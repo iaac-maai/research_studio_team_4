@@ -96,7 +96,7 @@ class GeodesicReplanner:
         self.cell = float(cell or cfg.GEODESIC_CELL_RAD)
         self.extras = tuple(float(e) for e in (cfg.GEODESIC_EXTRA_MARGINS if extras is None else extras))
         self.block_cost = float(block_cost)
-        self.cache_size = int(cfg.GEODESIC_CACHE_SIZE if cache_size is None else cache_size)
+        self.cache_size = int(8 if cache_size is None else cache_size)   # 2 gripper states x 3 extra margins fit
         self._cache = OrderedDict()
         self.stats = {"prep_s": 0.0, "static_builds": 0, "queries": 0}
 
