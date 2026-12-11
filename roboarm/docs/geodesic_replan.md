@@ -141,3 +141,32 @@ arm cannot reach benches farther apart. CSVs: `results/human_benchmark_h1.3_*`, 
 `human_demo.py` now takes `--person`, `--patience`, `--person-height`, `--compute-charge`.
 Side-by-side GIF (default cell, seed 21, patient worker): stop never finishes in 60 s, replan with the
 repulsive geodesic finishes in 40 s with no contact. RRT replanning would look much the same.
+
+## Repeatable comparison: fixed compute charge (11 Dec 2026)
+
+With `--compute-charge measured` the runs depend on the computer's speed (RRT gave 42/50 and
+44/50 on two identical runs). With a fixed charge of 0.1 s per replanning query, two identical runs
+gave identical CSVs row by row. Same 50 seeds for every reaction; the measured compute is still recorded.
+
+| scene | stop | RRT | heat | repulsive | near the person (s): stop / RRT / heat / repulsive |
+|---|---|---|---|---|---|
+| walking worker, default cell | 26/50 | 47/50 | 44/50 | 47/50 | 25.6 / 2.2 / 2.0 / 2.2 |
+| walking worker, one_obstacle | 24/50 | 49/50 | 48/50 | 47/50 | 34.1 / 2.8 / 2.9 / 2.5 |
+| shorter worker (1.5 m) | 42/50 | 48/50 | 49/50 | 50/50 | 8.0 / 1.4 / 1.5 / 1.3 |
+| shared bench (hand on B) | 10/50 | 49/50 | 49/50 | 49/50 | 38.8 / 5.3 / 5.3 / 5.3 |
+
+Exact McNemar tests on the paired seeds: repulsive vs RRT p = 1.0, 0.63, 0.50, 1.0 (no difference
+in any scene); stop vs repulsive p < 0.001, < 0.001, 0.008, < 0.001.
+Figure: `results/replan_comparison_final_20261211.png`.
+
+## Shared workbench (11 Dec 2026)
+
+`--scene shared_bench`: a worker beside table B, outside the arm's plane; their forearm and hand
+enter the plane as a small capsule (6 cm radius) on the near part of the table top, moving at
+0.3–1.5 m/s with working pauses (ASSUMPTIONS). The robot places at the middle of B.
+0.1 m margin, checks every 0.1 s (with 0.5 s a 1.5 m/s hand moves 0.75 m between checks and was
+touched). Results above: the three replanning reactions are identical and never replan, because the
+arm meets the hand only on the final straight approach, where the only possible reaction is to wait.
+1 run in 50 has a contact while moving (under 0.01 s): a fast hand can enter the approach between two
+checks. A real cell would need continuous monitoring or a slower final approach there.
+Reference GIF: `pitch_notes/demo_shared_bench_hand_seed2.gif` (outside the repo).

@@ -51,15 +51,16 @@ def main(argv=None):
     ap.add_argument("csv", nargs="+")
     ap.add_argument("--names", nargs="+")
     ap.add_argument("--out", default="results/replan_comparison.png")
+    ap.add_argument("--note", default="", help="footnote (settings of the runs)")
     a = ap.parse_args(argv)
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     names = a.names or a.csv
     data = [load(p) for p in a.csv]
-    fig, axes = plt.subplots(len(data), 3, figsize=(13, 3.4 * len(data)), squeeze=False)
-    panels = [("Tasks finished in 90 s", "share"), ("Time within 0.3 m of the person (s)", "near"),
-              ("Replanning compute charged (s per run)", "compute")]
+    fig, axes = plt.subplots(len(data), 3, figsize=(13, 3.4 * len(data) + 0.3), squeeze=False)
+    panels = [("Tasks finished in 90 s", "share"), ("Time near the person (s)", "near"),
+              ("Replanning compute, measured (s per run)", "compute")]
     for row, (d, name) in enumerate(zip(data, names)):
         pols = [p for p, _ in POLICIES if p in d]
         labels = [dict(POLICIES)[p] for p in pols]
@@ -91,10 +92,10 @@ def main(argv=None):
             ax.tick_params(colors=MUTED, length=0)
             ax.yaxis.grid(True, color=GRID, linewidth=0.8)
             ax.set_axisbelow(True)
-    fig.text(0.01, 0.005, "50 seeds per scene, patient person (yields, backs off after 3 s), 0.2 m margin, "
-             "checks every 0.5 s, compute time charged to the robot. Whiskers: 95 % Wilson interval. "
-             "Planar 3-joint simulation.", fontsize=8.5, color=MUTED)
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    ap_note = a.note or ("50 seeds per scene. Whiskers: 95 % Wilson interval. Planar 3-joint simulation.")
+    import textwrap
+    fig.text(0.01, 0.005, "\n".join(textwrap.wrap(ap_note, 190)), fontsize=8.5, color=MUTED, va="bottom")
+    fig.tight_layout(rect=(0, 0.045, 1, 1))
     fig.savefig(a.out, dpi=200)
     print("saved", a.out)
 
