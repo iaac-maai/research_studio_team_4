@@ -201,6 +201,14 @@ class GeodesicReplanner:
             return None, f"the start is not connected to the goal on the grid {where}"
         path_cells = g.descend(grid, ok, dist, start_cell, [goal_cell])
         if path_cells is None:
+            # The blocked-cell approximation can leave a dip the descent cannot leave.
+            # Fall back to the exact map: blocked cells removed, both matrices factorised
+            # again (about twice the time; counted in the query time like everything else).
+            self.stats["exact_fallbacks"] = self.stats.get("exact_fallbacks", 0) + 1
+            dist = g.HeatSolver(grid, ok, cost=np.where(ok, cost, 1.0)).distance([goal_cell])
+            if np.isfinite(dist[start_cell]):
+                path_cells = g.descend(grid, ok, dist, start_cell, [goal_cell])
+        if path_cells is None:
             return None, f"descent on the distance map got stuck {where}"
         path = [q] + list(grid.points(path_cells)) + [goal.copy()]
         for a, b in zip(path[:-1], path[1:]):
