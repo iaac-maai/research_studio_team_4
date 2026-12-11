@@ -113,3 +113,31 @@ farther away than RRT replanning: most closeness happens at the end pose of a mo
 arm waits, which the choice of path cannot change. The repulsive result stands for a static
 worker (`repulsive_geodesic.md`); for a moving one, what matters is replanning at all
 (vs stopping) and, for the heat method, the size of the free grid.
+
+## A fairer scene for the repulsive metric: a shorter worker the arm can pass over (11 Dec 2026)
+
+`--person-height H`: the same default cell, but the person is H m tall (kneeling or crouching), so
+the grasp poses stay clear and only the path over them matters. 50 seeds, patient person, compute charged:
+
+| height | reaction | tasks | within 0.3 m (s) | compute charged (s/run) |
+|---|---|---|---|---|
+| 1.3 m | stop | 50/50 | 2.5 | 0 |
+| 1.3 m | RRT | 50/50 | 1.5 | 1.4 |
+| 1.3 m | heat | 50/50 | 1.5 | 0.6 |
+| 1.3 m | repulsive | 50/50 | 1.5 | 0.6 |
+| 1.5 m | stop | 42/50 | 8.0 | 0 |
+| 1.5 m | RRT | 50/50 | 1.8 | 1.9 |
+| 1.5 m | heat | 50/50 | 1.7 | 1.1 |
+| 1.5 m | repulsive | 50/50 | 1.9 | 1.1 |
+
+A 4-seed check had suggested repulsive 1.4 s vs RRT 2.6 s at 1.5 m: noise again. With 50 seeds the
+three planners are identical on closeness; the geodesic is cheaper than RRT here (0.6–1.1 vs 1.4–1.9 s).
+At 1.0 m the arm never comes near the person. The URSim demo cell (UR10e) was also tried: it is too
+small (about 0.6 m between benches) for a moving worker who stays clear of both grasp poses, and the
+arm cannot reach benches farther apart. CSVs: `results/human_benchmark_h1.3_*`, `results/human_benchmark_h1.5_*`.
+
+## Demo
+
+`human_demo.py` now takes `--person`, `--patience`, `--person-height`, `--compute-charge`.
+Side-by-side GIF (default cell, seed 21, patient worker): stop never finishes in 60 s, replan with the
+repulsive geodesic finishes in 40 s with no contact. RRT replanning would look much the same.

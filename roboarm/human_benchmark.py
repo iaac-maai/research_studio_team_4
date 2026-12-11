@@ -71,6 +71,18 @@ FIELDS = ["layout", "person", "pattern", "policy", "run", "planner_seed", "human
 NEAR_DISTANCE = 0.3     # m: "near the person" (the arm closer than this to the person's body)
 
 
+def apply_crossing_scene():
+    """A wider version of the URSim demo cell (repulsive_ur10e.py) with the worker MOVING between
+    the benches, never under a grasp pose: the arm has to carry over them, so only the path matters.
+    ASSUMPTIONS for this comparison, not the lab layout."""
+    cfg.STATIONS = {"A": {"x": 0.20, "table": (0.14, 0.26), "top": 0.75},
+                    "B": {"x": 1.20, "table": (1.14, 1.26), "top": 0.75}}
+    cfg.GEODESIC_EXTRA_MARGINS = (0.005, 0.01, 0.02)
+    cfg.HUMAN_HEIGHT, cfg.HUMAN_RADIUS = 1.0, 0.15
+    cfg.HUMAN_REGION = (0.50, 0.90)       # body (0.35-1.05 m) stays clear of both grasp poses
+    cfg.HUMAN_SPEED_RANGE = (0.1, 0.4)    # m/s: shifting while kneeling, not walking
+
+
 def load_layout_env(path):
     """Environment for a team layout CSV, read with the team's one CSV reader
     (roboarm_mujoco/environments/layout.py, at the repository root)."""
@@ -101,12 +113,13 @@ def run_policy(plan, seed, policy, pattern, timeout, dt=1 / 30, env=None, person
     sim.set_human_policy(policy)
     sim.start_pause()
     t, min_gap, mover_gap, near = 0.0, float("inf"), float("inf"), 0.0
+    near_distance = NEAR_DISTANCE
     while sim.state != "done" and t < timeout:
         sim.update(dt)
         t += dt
         gap = sim.human_clearance("person")
         min_gap = min(min_gap, gap)
-        near += dt if gap < NEAR_DISTANCE else 0.0
+        near += dt if gap < near_distance else 0.0
         mover_gap = min(mover_gap, sim.human_clearance("obstacle"))
     st = sim.guard.stats
     length = plan_length(plan)
@@ -182,6 +195,15 @@ def main(argv=None):
     parser.add_argument("--wait-retreat", action="store_true",
                         help="replan_heat / replan_repulsive: wait WAIT_GAP away from the person when they block "
                              "the end of the motion (instead of waiting in place)")
+    parser.add_argument("--person-height", type=float, default=None,
+                        help="m: body height of the person (default config.HUMAN_HEIGHT, 1.8 m); e.g. 1.0 for a "
+                             "worker kneeling on the floor, whom the arm can carry over")
+    parser.add_argument("--scene", choices=["config", "crossing"], default="config",
+                        help="crossing (needs ROBOARM_PROFILE=ur10e): benches A at 0.20 m and "
+                             "B at 1.20 m, a kneeling worker (1.0 m, 0.30 m wide) moving BETWEEN them, so the arm "
+                             "carries over the worker and the end poses stay clear of them")
+    parser.add_argument("--near", type=float, default=NEAR_DISTANCE,
+                        help="m: the arm counts as 'near the person' below this gap (near_s)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -193,6 +215,13 @@ def main(argv=None):
     cfg.HUMAN_BEHAVIOUR = args.person if args.person != "none" else cfg.HUMAN_BEHAVIOUR
     if args.person == "none" and args.mover == "none":
         parser.error("--person none needs a --mover (otherwise nothing moves)")
+    globals()["NEAR_DISTANCE"] = args.near
+    if args.scene == "crossing":
+        if cfg.PROFILE != "ur10e":
+            parser.error("--scene crossing needs ROBOARM_PROFILE=ur10e")
+        apply_crossing_scene()
+    if args.person_height is not None:
+        cfg.HUMAN_HEIGHT = args.person_height
     cfg.HUMAN_PATIENCE = args.patience
     cfg.REPULSIVE_COMFORT = args.comfort
     cfg.WAIT_RETREAT = args.wait_retreat
@@ -236,7 +265,8 @@ def main(argv=None):
                      if args.mover != "none" else "") + f" detour={row['detour_ratio']:.2f}", flush=True)
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
     mode_tag = args.margin_mode + (f"-{args.prediction_model}" if args.margin_mode == "predicted" else "")
-    tag = ((f"_{layout_name}" if args.layout else "")
+    tag = ((f"_{layout_name}" if args.layout else "") + ("_crossing" if args.scene == "crossing" else "")
+           + (f"_h{args.person_height:g}" if args.person_height is not None else "")
            + {"yields": "_yields", "none": "_noperson"}.get(args.person, "")
            + (f"_patience{args.patience:g}" if args.patience is not None else "")
            + ("_walk" if args.pattern == "walk" and args.person != "none" else "")

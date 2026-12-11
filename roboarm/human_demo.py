@@ -37,6 +37,11 @@ def main(argv=None):
     parser.add_argument("--speed", type=float, default=1.0, help="robot animation speed factor")
     parser.add_argument("--scale", type=float, default=0.5, help="image size relative to the window")
     parser.add_argument("--out", default=os.path.join("results", "human_demo.gif"))
+    parser.add_argument("--person", choices=["oblivious", "yields"], default=None,
+                        help="oblivious: walks into the arm; yields: waits before it (default config.HUMAN_BEHAVIOUR)")
+    parser.add_argument("--patience", type=float, default=None, help="with --person yields: seconds before backing off")
+    parser.add_argument("--person-height", type=float, default=None, help="m (default config.HUMAN_HEIGHT)")
+    parser.add_argument("--compute-charge", default=None, help="seconds or 'measured' (see human_benchmark.py)")
     parser.add_argument("--contact-png", default="", help="also save the first contact frame as a PNG")
     parser.add_argument("--frames-dir", default="", help="save PNG frames here instead of a GIF")
     args = parser.parse_args(argv)
@@ -53,6 +58,14 @@ def main(argv=None):
         cfg.RESUME_DISTANCE = args.distance + 0.2
     if args.margin_mode is not None:
         cfg.HUMAN_MARGIN_MODE = args.margin_mode
+    if args.person is not None:
+        cfg.HUMAN_BEHAVIOUR = args.person
+    if args.patience is not None:
+        cfg.HUMAN_PATIENCE = args.patience
+    if args.person_height is not None:
+        cfg.HUMAN_HEIGHT = args.person_height
+    if args.compute_charge is not None:
+        cfg.REPLAN_TIME_CHARGE = args.compute_charge if args.compute_charge == "measured" else float(args.compute_charge)
     from main import build_widgets
     from render import VIEW_W, Renderer
     from simulation import Simulation
