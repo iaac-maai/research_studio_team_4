@@ -66,3 +66,22 @@ What the numbers support:
    does not carry over, because most of the near time happens while the arm waits.
 5. Planar 3-joint arm, one snapshot of the person per query (no prediction), beta hand-picked,
    simulation only.
+
+## Trying to make the repulsive reaction matter: comfort replans (11 Dec 2026)
+
+`--comfort 0.4` (`REPULSIVE_COMFORT`, default off): `replan_repulsive` also replans a motion
+that is still safe but passes closer than 0.4 m to the person. 20 seeds, patient person, compute charged.
+
+| version | scene | tasks (RRT / repulsive) | within 0.3 m, s (RRT / repulsive) | min gap, m (RRT / repulsive) |
+|---|---|---|---|---|
+| v1: arm holds still while computing | default | 17 / **3** | 3.9 / **0.5** | 0.24 / 0.30 |
+| v1 | one_obstacle | 20 / **4** | 2.7 / **0.2** | 0.23 / 0.37 |
+| v2: arm keeps moving, new path starts where the arm will be | default | 18 / 18 | 1.9 / 2.1 | 0.24 / 0.25 |
+| v2 | one_obstacle | 20 / 20 | 2.4 / 2.1 | 0.24 / 0.26 |
+
+v1's large distance gain came mostly from the arm stalling (it waited while computing, and
+the person moved away), not from better paths. v2 is time-honest and costs no tasks, but only
+8 of ~50 comfort replans per 5 seeds improved the path enough to be used: in about 2/3 of them
+the closest point to the person is the END pose of the move itself, which no path can avoid.
+So with these layouts the limit is where the arm has to go, not how it gets there.
+CSVs: `results/comfort_v*_20seeds_20261211.csv`.

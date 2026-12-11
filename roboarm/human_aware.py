@@ -259,6 +259,73 @@ class HumanGuard:
         self._set_hold(hold, "person nearby: waiting")
 
     # ------------------------------------------------------------ replanning
+    def _rest_gap(self, sim, path):
+        """Smallest gap (m) between the arm along `path` and any moving body, now."""
+        from repulsion import arm_person_gap, densify_path
+        Q = densify_path(np.asarray(path, float), 5) if len(path) > 1 else np.asarray(path, float)
+        return float(min(arm_person_gap(sim.robot, h, Q, sim.finger, sim.held, sim.env.time).min()
+                         for h in sim.env.humans))
+
+    def _rest_cost(self, sim, path):
+        """Repulsive cost (integral of 1 + beta/gap^2 along the joint path) of a path, now."""
+        from geodesic_replan import _BodiesRepulsion, _safety_parts
+        from collision import CollisionChecker
+        parts = [(h, 0.0, 0.0) for h in sim.env.humans]
+        chk = CollisionChecker(sim.robot, sim.env.without_humans(), sim.held, gripper_closed=sim.held is not None)
+        return _BodiesRepulsion(parts, self.geodesic.beta, sim.env.time).path_cost(path, chk)[0]
+
+    def _comfort_replan(self, sim, step, rest):
+        """replan_repulsive only (REPULSIVE_COMFORT > 0): the rest of the motion is SAFE but
+        passes closer than the comfort distance to the person. Then the arm does NOT stop:
+        it keeps following its (safe) path while the repulsive replan runs "in the background".
+        To be honest about that time, the new path starts from the pose the arm will have
+        reached after `est` seconds along its current path, and is used only if the measured
+        compute time was within `est` (else it is discarded as too late: the arm simply goes on).
+        The new path is kept only if its repulsive cost is at least 5 % lower than the old rest. Tried again only
+        after the person has moved COMFORT_MOVE m. Compute is recorded in comfort_compute_s."""
+        comfort = cfg.REPULSIVE_COMFORT
+        if self.policy != "replan_repulsive" or not comfort or sim._cum is None:
+            return
+        xs = tuple(float(h.position(sim.env.time)[0]) for h in sim.env.humans)
+        last = getattr(self, "_comfort_last", None)
+        if last is not None and last[0] == sim.step_index and \
+                max(abs(a - b) for a, b in zip(last[1], xs)) < cfg.COMFORT_MOVE:
+            return
+        gap = self._rest_gap(sim, rest)
+        if gap >= comfort:
+            return
+        if self._rest_gap(sim, np.asarray(step.path, float)[-1:]) < gap + 0.02:
+            # the closest point is the END pose of the move: no other path can avoid it
+            self.stats["comfort_end_limited"] = self.stats.get("comfort_end_limited", 0) + 1
+        est = getattr(self, "_comfort_est", 0.3)
+        v = cfg.JOINT_SPEED * step.speed_factor * sim.speed
+        cum, P = sim._cum, np.asarray(step.path, float)
+        s_split = sim.step_s + est * v
+        if s_split >= cum[-1] - 1e-6:
+            return
+        self._comfort_last = (sim.step_index, xs)
+        i = int(np.searchsorted(cum, s_split, side="right") - 1)
+        f = (s_split - cum[i]) / max(cum[i + 1] - cum[i], 1e-12)
+        q_split = P[i] + f * (P[i + 1] - P[i])
+        j = int(np.searchsorted(cum, sim.step_s, side="right"))
+        prefix = [sim.q] + list(P[j:i + 1]) + [q_split]
+        self.stats["comfort_replans"] = self.stats.get("comfort_replans", 0) + 1
+        t0 = time.perf_counter()
+        path, _, prep = self.geodesic.plan(sim.robot, sim.env, q_split, step.path[-1], sim.held, self.rng)
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
+        self.stats["comfort_compute_s"] = self.stats.get("comfort_compute_s", 0.0) + compute
+        if compute > est:
+            self.stats["comfort_late"] = self.stats.get("comfort_late", 0) + 1
+            self._comfort_est = min(1.5 * compute, 3.0)
+            return
+        if path is None:
+            return
+        new = np.vstack([np.asarray(prefix, float), np.asarray(path, float)[1:]])
+        if self._rest_cost(sim, new) < 0.95 * self._rest_cost(sim, rest):
+            self.stats["comfort_replans_ok"] = self.stats.get("comfort_replans_ok", 0) + 1
+            sim.replace_current_move(new)
+
     def _update_replan(self, sim, dt):
         from pick_place import Move
         step = sim.plan.steps[sim.step_index] if sim.step_index < len(sim.plan.steps) else None
@@ -277,6 +344,8 @@ class HumanGuard:
         checker = person_checker(sim.robot, sim.env.humans, sim.env.time, cfg.HUMAN_MARGIN, sim.held, closed)
         if checker.path_valid(rest):
             self._set_hold(False)
+            if step.kind in ("transit", "carry"):
+                self._comfort_replan(sim, step, rest)
             return
         if step.kind not in ("transit", "carry"):
             self._set_hold(True, "person near the straight approach: waiting")

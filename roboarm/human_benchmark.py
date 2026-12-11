@@ -177,6 +177,8 @@ def main(argv=None):
     parser.add_argument("--compute-charge", default=str(cfg.REPLAN_TIME_CHARGE),
                         help="seconds the arm waits after each replanning query, or 'measured' "
                              "(default config.REPLAN_TIME_CHARGE = not charged)")
+    parser.add_argument("--comfort", type=float, default=cfg.REPULSIVE_COMFORT,
+                        help="replan_repulsive: also replan safe motions closer than this to the person (m, 0 = off)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -189,6 +191,7 @@ def main(argv=None):
     if args.person == "none" and args.mover == "none":
         parser.error("--person none needs a --mover (otherwise nothing moves)")
     cfg.HUMAN_PATIENCE = args.patience
+    cfg.REPULSIVE_COMFORT = args.comfort
     if args.check_period <= 0:
         parser.error("--check-period must be > 0")
     cfg.REPLAN_PERIOD = cfg.HUMAN_REACTION_TIME = args.check_period
@@ -236,7 +239,8 @@ def main(argv=None):
            + (f"_{args.mover}" + ("-random" if args.mover_pattern == "random" else "") if args.mover != "none" else "")
            + (f"_check{args.check_period:g}" if args.check_period != 0.5 else "")
            + (f"_charge{cfg.REPLAN_TIME_CHARGE:g}" if cfg.REPLAN_TIME_CHARGE not in (0, "measured") else "")
-           + ("_chargemeasured" if cfg.REPLAN_TIME_CHARGE == "measured" else ""))
+           + ("_chargemeasured" if cfg.REPLAN_TIME_CHARGE == "measured" else "")
+           + (f"_comfort{args.comfort:g}" if args.comfort else ""))
     out = args.out or os.path.join("results",
                                    f"human_benchmark{tag}_d{args.distance:.2f}_{mode_tag}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)

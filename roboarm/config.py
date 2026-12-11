@@ -123,6 +123,8 @@ MOVER_SEED_OFFSET = 1000       # the mover's random seed is HUMAN_SEED + this (i
 #   "replan_heat"       the same, new path from the heat-method geodesic (geodesic_replan.py)
 #   "replan_repulsive"  the same, in the repulsive metric 1 + REPULSIVE_BETA / gap^2
 HUMAN_POLICY = "replan"
+REPULSIVE_COMFORT = 0.0       # m: replan_repulsive also replans a SAFE motion that passes closer than this (0 = off)
+COMFORT_MOVE = 0.1             # m the person must move before such a comfort replan is tried again
 REPULSIVE_BETA = 0.08          # m^2: cost 2 at 28 cm from the person, 9 at 10 cm (repulsion.py; hand-picked)
 HUMAN_MARGIN = 0.2             # m kept from the person by "replan" (the base margin m0, see HUMAN_MARGIN_MODE)
 STOP_DISTANCE = 0.2            # m: "stop" halts below this gap (base value, see HUMAN_MARGIN_MODE)
