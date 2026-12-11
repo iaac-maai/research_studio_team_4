@@ -42,7 +42,7 @@ No contact while the arm moved in any run. CSVs: `results/human_benchmark_yields
 `results/human_benchmark_one_obstacle_yields_patience3_chargemeasured_d0.20_fixed_20261211_142713.csv`.
 
 What the numbers support:
-* Every replanning reaction finishes far more tasks than stopping (p < 0.001 style gaps, 26 vs 40–46 and 24 vs 49–50) and keeps the arm near the person 10x less.
+* Every replanning reaction finishes far more tasks than stopping (26 vs 40–46 and 24 vs 49–50; the Wilson intervals do not overlap) and keeps the arm near the person 10x less.
 * The three planners are **not distinguishable** on task success. With the compute time
   charged as measured, runs are not exactly repeatable: the same RRT configuration gave
   42/50 and 44/50 on two runs. Differences of 2–4 tasks are noise.
