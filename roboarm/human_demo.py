@@ -42,6 +42,9 @@ def main(argv=None):
     parser.add_argument("--patience", type=float, default=None, help="with --person yields: seconds before backing off")
     parser.add_argument("--person-height", type=float, default=None, help="m (default config.HUMAN_HEIGHT)")
     parser.add_argument("--compute-charge", default=None, help="seconds or 'measured' (see human_benchmark.py)")
+    parser.add_argument("--scene", choices=["config", "shared_bench"], default="config",
+                        help="shared_bench: the worker's hand on table B (human_benchmark.apply_shared_bench_scene)")
+    parser.add_argument("--check-period", type=float, default=None, help="s between safety checks")
     parser.add_argument("--contact-png", default="", help="also save the first contact frame as a PNG")
     parser.add_argument("--frames-dir", default="", help="save PNG frames here instead of a GIF")
     args = parser.parse_args(argv)
@@ -58,6 +61,11 @@ def main(argv=None):
         cfg.RESUME_DISTANCE = args.distance + 0.2
     if args.margin_mode is not None:
         cfg.HUMAN_MARGIN_MODE = args.margin_mode
+    if args.scene == "shared_bench":
+        from human_benchmark import apply_shared_bench_scene
+        apply_shared_bench_scene()
+    if args.check_period is not None:
+        cfg.REPLAN_PERIOD = cfg.HUMAN_REACTION_TIME = args.check_period
     if args.person is not None:
         cfg.HUMAN_BEHAVIOUR = args.person
     if args.patience is not None:

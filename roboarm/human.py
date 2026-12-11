@@ -272,7 +272,8 @@ def default_human(pattern=None, seed=None, region=None, behaviour=None):
                            min_leg=min(0.3, (x_max - x_min) / 3))
     else:
         raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
-    return Human("Person", traj, height=cfg.HUMAN_HEIGHT, radius=cfg.HUMAN_RADIUS, yields=behaviour == "yields")
+    return Human("Person", traj, height=cfg.HUMAN_HEIGHT, radius=cfg.HUMAN_RADIUS,
+                 floor_y=getattr(cfg, "HUMAN_FLOOR_Y", 0.0), yields=behaviour == "yields")
 
 
 def default_mover(kind=None, pattern=None, seed=None):

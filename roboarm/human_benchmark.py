@@ -83,6 +83,20 @@ def apply_crossing_scene():
     cfg.HUMAN_SPEED_RANGE = (0.1, 0.4)    # m/s: shifting while kneeling, not walking
 
 
+def apply_shared_bench_scene():
+    """A SHARED WORKBENCH (ASSUMPTIONS, see docs/geodesic_replan.md): the worker stands beside
+    table B, outside the arm's plane; what enters the plane is their forearm and hand, working
+    on the near half of the table top. In this 2D side view that is a small capsule (radius 6 cm,
+    15 cm tall) lying on the table top and moving along it, fast and with working pauses.
+    The robot still places at the middle of B, beyond the hand's zone, so it has to pass by the hand."""
+    st = cfg.STATIONS["B"]
+    cfg.HUMAN_FLOOR_Y = st["top"]
+    cfg.HUMAN_HEIGHT, cfg.HUMAN_RADIUS = 0.15, 0.06
+    cfg.HUMAN_REGION = (st["table"][0] + 0.05, st["table"][0] + 0.25)   # 2.50-2.70 m: near part of the top
+    cfg.HUMAN_SPEED_RANGE = (0.3, 1.5)    # m/s: reaching and working moves
+    cfg.HUMAN_PAUSE_RANGE = (0.5, 3.0)    # s: holding a part, screwing, ...
+
+
 def load_layout_env(path):
     """Environment for a team layout CSV, read with the team's one CSV reader
     (roboarm_mujoco/environments/layout.py, at the repository root)."""
@@ -198,7 +212,7 @@ def main(argv=None):
     parser.add_argument("--person-height", type=float, default=None,
                         help="m: body height of the person (default config.HUMAN_HEIGHT, 1.8 m); e.g. 1.0 for a "
                              "worker kneeling on the floor, whom the arm can carry over")
-    parser.add_argument("--scene", choices=["config", "crossing"], default="config",
+    parser.add_argument("--scene", choices=["config", "crossing", "shared_bench"], default="config",
                         help="crossing (needs ROBOARM_PROFILE=ur10e): benches A at 0.20 m and "
                              "B at 1.20 m, a kneeling worker (1.0 m, 0.30 m wide) moving BETWEEN them, so the arm "
                              "carries over the worker and the end poses stay clear of them")
@@ -220,6 +234,8 @@ def main(argv=None):
         if cfg.PROFILE != "ur10e":
             parser.error("--scene crossing needs ROBOARM_PROFILE=ur10e")
         apply_crossing_scene()
+    elif args.scene == "shared_bench":
+        apply_shared_bench_scene()
     if args.person_height is not None:
         cfg.HUMAN_HEIGHT = args.person_height
     cfg.HUMAN_PATIENCE = args.patience
@@ -265,7 +281,7 @@ def main(argv=None):
                      if args.mover != "none" else "") + f" detour={row['detour_ratio']:.2f}", flush=True)
     stamp = f"{datetime.datetime.now():%Y%m%d_%H%M%S}"
     mode_tag = args.margin_mode + (f"-{args.prediction_model}" if args.margin_mode == "predicted" else "")
-    tag = ((f"_{layout_name}" if args.layout else "") + ("_crossing" if args.scene == "crossing" else "")
+    tag = ((f"_{layout_name}" if args.layout else "") + (f"_{args.scene}" if args.scene != "config" else "")
            + (f"_h{args.person_height:g}" if args.person_height is not None else "")
            + {"yields": "_yields", "none": "_noperson"}.get(args.person, "")
            + (f"_patience{args.patience:g}" if args.patience is not None else "")

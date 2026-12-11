@@ -84,6 +84,7 @@ HUMAN_PATTERN = "random"       # "walk" (regular back and forth) or "random" (ir
 HUMAN_SEED = 7                 # seed of the "random" pattern (repeatable motion)
 HUMAN_REGION = (0.75, 2.3)     # x range (m) the person walks in: between the robot base and table B
 HUMAN_HEIGHT = 1.80            # m (body drawn as a capsule standing on the floor)
+HUMAN_FLOOR_Y = 0.0            # m: bottom of the body (0 = standing on the floor; a table top for a hand)
 HUMAN_RADIUS = 0.25            # m (half the body width in this side view)
 HUMAN_WALK_SPEED = 0.8         # m/s for the "walk" pattern
 HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
