@@ -159,12 +159,52 @@ class GeodesicReplanner:
         else:
             return done(None, message)
         if shortcut_iterations > 0:
-            if self.beta > 0:
+            if self.beta > 0 and parts:
                 rep = _BodiesRepulsion(parts, self.beta, t)
                 path = cost_aware_shortcut(path, problem.edge_valid, rep, checker, shortcut_iterations, rng)
             else:
                 path = shortcut_path(path, problem.edge_valid, shortcut_iterations, rng)
         return done(np.array(path), "ok")
+
+    def retreat(self, robot, env, q, goal, held, rng, wait_gap=None, margin=None, tries=4):
+        """Where to WAIT when the person blocks the end of the motion: the free grid pose
+        nearest to q (in joint space) whose gap to every moving body is at least wait_gap,
+        reached by a path that keeps the safety margin (this planner's metric), followed by
+        a path from there to `goal` that avoids only the static obstacles (the person is
+        checked again by the guard before the arm moves on).
+        Returns (to_wait, tail, message, prep_s): to_wait and tail are None on failure."""
+        wait_gap = cfg.WAIT_GAP if wait_gap is None else wait_gap
+        margin = cfg.HUMAN_MARGIN if margin is None else margin
+        prep0 = self.stats["prep_s"]
+        out = lambda a, b, msg: (a, b, msg, self.stats["prep_s"] - prep0)
+        closed = held is not None
+        static = CollisionChecker(robot, env.without_humans(), held, gripper_closed=closed,
+                                  margin=cfg.PLANNING_MARGIN)
+        grid = g.Grid(robot.lower, robot.upper, self.cell)
+        entry = self._static(static, grid, self.extras[0])
+        if entry["solver"] is None:
+            return out(None, None, "no free grid cell")
+        parts = _safety_parts(env.humans, env.time, margin)
+        if not parts:
+            return out(None, None, "nobody to keep away from")
+        P = entry["points"]
+        gap = np.min([arm_person_gap(robot, body, P, static.finger_offset, held, env.time) - dx
+                      for body, dx, _ in parts], axis=0)
+        cand = np.flatnonzero(gap >= wait_gap)
+        if len(cand) == 0:
+            return out(None, None, f"no free pose {wait_gap:g} m from the person")
+        order = cand[np.argsort(np.linalg.norm(P[cand] - np.asarray(q, float), axis=1))]
+        static_only = env.without_humans()
+        static_only.time = env.time
+        for k in order[:tries]:
+            q_wait = P[k]
+            to_wait, msg, _ = self.plan(robot, env, q, q_wait, held, rng, margin)
+            if to_wait is None:
+                continue
+            tail, msg, _ = self.plan(robot, static_only, q_wait, goal, held, rng, margin)
+            if tail is not None:
+                return out(to_wait, tail, "ok")
+        return out(None, None, "no reachable waiting pose")
 
     def _on_grid(self, static, problem, grid, extra, parts, t, q, goal, checker):
         where = f"(cell {self.cell:g} rad, +{extra:g} m)"

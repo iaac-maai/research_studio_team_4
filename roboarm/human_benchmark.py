@@ -179,6 +179,9 @@ def main(argv=None):
                              "(default config.REPLAN_TIME_CHARGE = not charged)")
     parser.add_argument("--comfort", type=float, default=cfg.REPULSIVE_COMFORT,
                         help="replan_repulsive: also replan safe motions closer than this to the person (m, 0 = off)")
+    parser.add_argument("--wait-retreat", action="store_true",
+                        help="replan_heat / replan_repulsive: wait WAIT_GAP away from the person when they block "
+                             "the end of the motion (instead of waiting in place)")
     parser.add_argument("--out", default="")
     args = parser.parse_args(argv)
 
@@ -192,6 +195,7 @@ def main(argv=None):
         parser.error("--person none needs a --mover (otherwise nothing moves)")
     cfg.HUMAN_PATIENCE = args.patience
     cfg.REPULSIVE_COMFORT = args.comfort
+    cfg.WAIT_RETREAT = args.wait_retreat
     if args.check_period <= 0:
         parser.error("--check-period must be > 0")
     cfg.REPLAN_PERIOD = cfg.HUMAN_REACTION_TIME = args.check_period
@@ -240,7 +244,8 @@ def main(argv=None):
            + (f"_check{args.check_period:g}" if args.check_period != 0.5 else "")
            + (f"_charge{cfg.REPLAN_TIME_CHARGE:g}" if cfg.REPLAN_TIME_CHARGE not in (0, "measured") else "")
            + ("_chargemeasured" if cfg.REPLAN_TIME_CHARGE == "measured" else "")
-           + (f"_comfort{args.comfort:g}" if args.comfort else ""))
+           + (f"_comfort{args.comfort:g}" if args.comfort else "")
+           + ("_retreat" if args.wait_retreat else ""))
     out = args.out or os.path.join("results",
                                    f"human_benchmark{tag}_d{args.distance:.2f}_{mode_tag}_{stamp}.csv")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)

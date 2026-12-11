@@ -266,6 +266,38 @@ class HumanGuard:
         return float(min(arm_person_gap(sim.robot, h, Q, sim.finger, sim.held, sim.env.time).min()
                          for h in sim.env.humans))
 
+    def _path_until(self, sim, s_end):
+        """Poses of the current move from the arm's pose to arc length s_end (inclusive)."""
+        step = sim.plan.steps[sim.step_index]
+        P, cum = np.asarray(step.path, float), sim._cum
+        j0 = int(np.searchsorted(cum, sim.step_s, side="right"))
+        j1 = int(np.searchsorted(cum, s_end + 1e-9, side="right"))
+        return np.vstack([sim.q[None], P[j0:j1]])
+
+    def _try_retreat(self, sim, step):
+        """WAIT_RETREAT: the person blocks the end of this motion. If the arm is closer than
+        WAIT_GAP to them, move to the nearest pose WAIT_GAP away and wait there (the same guard
+        then checks the way to the goal every REPLAN_PERIOD). Compute measured and charged."""
+        if not cfg.WAIT_RETREAT or self.geodesic is None or not sim.env.humans:
+            return
+        if self._rest_gap(sim, sim.q[None]) >= cfg.WAIT_GAP:
+            return                                    # already waiting far enough away
+        self.stats["retreats"] = self.stats.get("retreats", 0) + 1
+        t0 = time.perf_counter()
+        to_wait, tail, _, prep = self.geodesic.retreat(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
+        self.stats["replan_compute_s"] += compute
+        self._busy += compute_charge(compute)
+        if to_wait is None:
+            return
+        self.stats["retreats_ok"] = self.stats.get("retreats_ok", 0) + 1
+        to_wait = np.asarray(to_wait, float)
+        s_wait = float(np.sum(np.linalg.norm(np.diff(to_wait, axis=0), axis=1)))
+        sim.replace_current_move(np.vstack([to_wait, np.asarray(tail, float)[1:]]))
+        self._retreat = (sim.step_index, s_wait)
+        self._set_hold(self._busy > 0, "moving away from the person to wait")
+
     def _rest_cost(self, sim, path):
         """Repulsive cost (integral of 1 + beta/gap^2 along the joint path) of a path, now."""
         from geodesic_replan import _BodiesRepulsion, _safety_parts
@@ -284,7 +316,7 @@ class HumanGuard:
         The new path is kept only if its repulsive cost is at least 5 % lower than the old rest. Tried again only
         after the person has moved COMFORT_MOVE m. Compute is recorded in comfort_compute_s."""
         comfort = cfg.REPULSIVE_COMFORT
-        if self.policy != "replan_repulsive" or not comfort or sim._cum is None:
+        if self.policy != "replan_repulsive" or not comfort or sim._cum is None or getattr(self, "_retreat", None):
             return
         xs = tuple(float(h.position(sim.env.time)[0]) for h in sim.env.humans)
         last = getattr(self, "_comfort_last", None)
@@ -332,6 +364,11 @@ class HumanGuard:
         if not isinstance(step, Move):
             self._set_hold(False)
             return
+        retreat = getattr(self, "_retreat", None)
+        if retreat is not None and retreat[0] != sim.step_index:
+            retreat = self._retreat = None
+        if retreat is not None and sim.step_s >= retreat[1] - 1e-9:
+            self._set_hold(True, "waiting away from the person")   # arrived: wait here
         self._timer += dt
         new_step = self._checked_step != sim.step_index
         if not new_step and self._timer < cfg.REPLAN_PERIOD:
@@ -342,7 +379,15 @@ class HumanGuard:
         closed = sim.held is not None
         rest = np.vstack([sim.q[None], sim.remaining_move_path()])
         checker = person_checker(sim.robot, sim.env.humans, sim.env.time, cfg.HUMAN_MARGIN, sim.held, closed)
+        if retreat is not None and sim.step_s < retreat[1] - 1e-9:
+            # still on the way to the waiting pose: only that part must be safe now
+            to_wait = self._path_until(sim, retreat[1])
+            if checker.path_valid(to_wait):
+                self._set_hold(False)
+                return
+            self._retreat = retreat = None          # the way out got blocked: fall back to replanning
         if checker.path_valid(rest):
+            self._retreat = None
             self._set_hold(False)
             if step.kind in ("transit", "carry"):
                 self._comfort_replan(sim, step, rest)
@@ -367,8 +412,11 @@ class HumanGuard:
             fails = self.stats.setdefault("fail_reasons", {})
             fails[message] = fails.get(message, 0) + 1
             self._set_hold(True, f"no safe path ({message}): waiting")
+            if retreat is None and "blocks the end" in message:
+                self._try_retreat(sim, step)
             return
         self.stats["replans_ok"] += 1
+        self._retreat = None
         sim.replace_current_move(path)
         # With a compute charge the arm waits, then the new path is checked against
         # where the person is by then (a failed query just waits for the next check)

@@ -85,3 +85,31 @@ the person moved away), not from better paths. v2 is time-honest and costs no ta
 the closest point to the person is the END pose of the move itself, which no path can avoid.
 So with these layouts the limit is where the arm has to go, not how it gets there.
 CSVs: `results/comfort_v*_20seeds_20261211.csv`.
+
+## Waiting away from the person (11 Dec 2026)
+
+`--wait-retreat` (`WAIT_RETREAT`, default off): when the person blocks the end of the motion and
+the arm is closer than 0.5 m (`WAIT_GAP`) to them, the geodesic reactions move the arm to the
+nearest free pose 0.5 m away and wait there. 20 seeds, patient person, compute charged:
+
+| scene | reaction | tasks | within 0.3 m (s) | compute charged (s/run) |
+|---|---|---|---|---|
+| default | RRT (no retreat) | 18/20 | 2.6 | 3.1 |
+| default | heat + retreat | 19/20 | 2.2 | 3.7 |
+| default | repulsive + retreat | 18/20 | 2.3 | 3.2 |
+| one_obstacle | RRT (no retreat) | 20/20 | 2.8 | 1.4 |
+| one_obstacle | heat + retreat | 18/20 | 3.3 | 25.9 |
+| one_obstacle | repulsive + retreat | 19/20 | 3.6 | 23.5 |
+
+No contact while moving in any run. The retreat does not reduce the time near the person
+beyond noise, and in the open layout it doubles the geodesic's compute (each retreat is two
+more grid queries). A 6-seed check had suggested 6.4 s -> 1.2 s: that was noise. Not pursued
+to 50 seeds. CSVs: `results/retreat_*_20seeds_20261211.csv`.
+
+## Conclusion of the improvement attempts
+
+With a moving person in these layouts, the repulsive metric does not keep the arm measurably
+farther away than RRT replanning: most closeness happens at the end pose of a move or while the
+arm waits, which the choice of path cannot change. The repulsive result stands for a static
+worker (`repulsive_geodesic.md`); for a moving one, what matters is replanning at all
+(vs stopping) and, for the heat method, the size of the free grid.
