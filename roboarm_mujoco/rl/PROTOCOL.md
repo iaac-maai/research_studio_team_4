@@ -294,9 +294,50 @@ until the team agrees.
   2048 steps): `ppo_smoke_geodesic_easy-one_obstacle-cluttered_seed0_20261209_235058`;
   building the three maps took about 130 s and peak memory was 7.1 GB, so
   geodesic runs go one at a time on a 16 GB laptop.
-  Planned, **not run yet**: train on `easy`, `one_obstacle`, `cluttered`,
+  Planned (run on 2026-12-10, see the next entry): train on `easy`, `one_obstacle`, `cluttered`,
   1 000 000 steps per seed, seeds 0, 1, 2, no sensors, (a) geodesic reward and
   (b) straight reward again (same code and current `one_obstacle.csv`, as the
   baseline). Then `compare.py` on all six layouts, evaluation seeds 1000-1099,
   against going straight and RRT-Connect. Caveat for the report: with the
   geodesic reward PPO gets the planner's map as a hint during training.
+- 2026-12-10: **second split, 3 seeds, straight vs geodesic reward** (the
+  plan above). Kinematic backend; train on `easy`, `one_obstacle`,
+  `cluttered` (current `one_obstacle.csv`); hold out `default`,
+  `narrow_passage`, `cluttered_hard`; no sensors; 1 001 472 steps per run;
+  seeds 0, 1, 2; SB3 PPO defaults; env as on 2026-12-03 (`TOLERANCE` 0.05
+  rad, `MAX_STEPS` 200, `GOAL_SCALE` 0.5). Code `84ba919`, no uncommitted
+  changes. Folders `ppo_split2v2_easy-one_obstacle-cluttered_seed{0,1,2}_*`
+  (straight reward; 1978 / 1794 / 2778 s) and
+  `ppo_split2v2_geodesic_easy-one_obstacle-cluttered_seed{0,1,2}_*`
+  (geodesic reward; 6621 / 4180 / 3291 s). Compared with going straight and
+  RRT-Connect (15000 iterations, step 0.30 rad, 400 shortcut iterations) on
+  evaluation seeds 1000-1099, all six layouts:
+  `compare_20261210_080214/report.md` (code `bc83746`, clean).
+  Success %, PPO straight seeds 0 / 1 / 2 | PPO geodesic seeds 0 / 1 / 2 |
+  going straight | RRT-Connect:
+  `easy` 68 / 42 / 85 | 94 / 88 / 61 | 95 | 100;
+  `one_obstacle` 54 / 40 / 54 | 61 / 56 / 53 | 59 | 99;
+  `cluttered` 11 / 10 / 17 | 19 / 18 / 15 | 29 | 91 (training layouts);
+  `default` 12 / 5 / 10 | 12 / 10 / 9 | 19 | 98;
+  `narrow_passage` 16 / 17 / 18 | 26 / 25 / 29 | 44 | 100;
+  `cluttered_hard` 10 / 2 / 6 | 6 / 9 / 9 | 17 | 97 (held out).
+  Paired sign test, geodesic vs straight reward, over the 300 (training
+  seed, task) pairs per layout, counting the pairs where only one of the two
+  succeeds (only geodesic / only straight, two-sided binomial p):
+  `easy` 82 / 34, p < 0.001; `one_obstacle` 40 / 18, p = 0.005;
+  `cluttered` 23 / 9, p = 0.020; `default` 12 / 8, p = 0.50;
+  `narrow_passage` 46 / 17, p < 0.001; `cluttered_hard` 14 / 8, p = 0.29.
+  Pairing seed i of one reward with seed i of the other is a convention:
+  the seeds are independent training runs. Reading: the geodesic reward
+  helps PPO on the training layouts and on `narrow_passage`, but on every
+  layout both PPO versions stay below going straight and far below
+  RRT-Connect, and most PPO failures are collisions (71-98 % of tasks on
+  `cluttered` and the held-out layouts). Possible cause, not tested: without
+  sensors the policy cannot see the obstacles, so it can only learn the
+  training layouts. Caveat: with the geodesic reward PPO gets the planner's
+  map as a hint during training.
+  URSim replay, **pipeline check, not a result**:
+  `paths_ppo_split2v2_geodesic_..._seed0_20261210_000612_easy_20261210_101522`
+  (geodesic model seed 0, `easy`, tasks 1000-1009, deterministic policy;
+  code `0ca7309` with uncommitted changes). The URSim recordings (`.mp4`)
+  are not in the repository (`*.mp4` is in `.gitignore`).
