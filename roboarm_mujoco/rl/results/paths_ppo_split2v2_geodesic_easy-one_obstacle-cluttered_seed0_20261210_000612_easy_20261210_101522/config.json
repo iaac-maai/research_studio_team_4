@@ -1,0 +1,37 @@
+{
+  "status": "pipeline check, not a result (PROTOCOL.md)",
+  "model_folder": "D:\\IAAC - 26'\\python\\research_studio_team_4\\roboarm_mujoco\\rl\\results\\ppo_split2v2_geodesic_easy-one_obstacle-cluttered_seed0_20261210_000612",
+  "trained_on": [
+    "easy",
+    "one_obstacle",
+    "cluttered"
+  ],
+  "sensors": false,
+  "training_seed": 0,
+  "reward": "geodesic",
+  "layout": "easy",
+  "task_seeds": [
+    1000,
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1007,
+    1008,
+    1009
+  ],
+  "backend": "kinematic",
+  "policy": "deterministic",
+  "columns": {
+    "t": "s (simulated)",
+    "q1": "rad",
+    "q2": "rad",
+    "q3": "rad"
+  },
+  "control_dt_s": 0.02,
+  "max_joint_speed_rad_s": 2.0,
+  "git_commit": "0ca7309ed1567322f8629235ff3f5bfe7ce98eb3",
+  "uncommitted_changes": true
+}
