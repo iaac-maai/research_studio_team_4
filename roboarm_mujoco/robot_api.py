@@ -3,7 +3,9 @@ robot_api.py - RobotSim: the physics robot behind the team's agreed interface.
 
     sim = RobotSim()                      # default layout from roboarm/config.py
     state = sim.reset(layout_csv="roboarm_mujoco/environments/some.csv", seed=0)
-    state = sim.step(np.array([1.6, -0.9, -2.2]))   # absolute joint targets (rad), 0.02 s
+    state = sim.reset(q_start=[1.6, -0.9, -2.2])    # start there instead of at home
+    state = sim.step(np.array([1.6, -0.9, -2.2]))   # absolute joint targets (rad), 0.02 s;
+                                                    # each joint moves at most 0.04 rad per step
     sim.set_gripper(True)
     sim.get_state()  -> {"q", "tcp", "box_pos", "box_angle", "gripper_closed", "holding"}
     sim.in_collision() -> bool
@@ -111,14 +113,37 @@ class RobotSim:
         return np.radians(rcfg.HOME_CONFIG_DEG)
 
     # ------------------------------------------------------------ interface
-    def reset(self, layout_csv=None, seed=None):
-        """Arm at home, gripper open, box at its layout position.
+    def reset(self, layout_csv=None, seed=None, q_start=None):
+        """Arm at home (or at q_start), gripper open, box at its layout position.
 
         layout_csv: path of an environment CSV. None keeps the current layout
         (the default layout from roboarm/config.py on the first call).
         seed: stored as self.rng for anything random (e.g. the planner);
         the physics itself is deterministic.
+        q_start: joint angles (3,) in rad to start from; None = home.
+        Raises ValueError if q_start is not 3 finite angles, is outside the
+        joint limits or puts the arm in collision; the sim is then left at home.
         """
+        if q_start is None:
+            self._reset_at(layout_csv, seed, self.home)
+            return self.get_state()
+        q = np.asarray(q_start, float)
+        if q.shape != (3,) or not np.all(np.isfinite(q)):
+            raise ValueError(f"q_start must be 3 finite joint angles (rad), got {q_start!r}")
+        self._reset_at(layout_csv, seed, q)
+        problem = None
+        if np.any(q < self.lower) or np.any(q > self.upper):
+            problem = (f"is outside the joint limits {np.round(self.lower, 3).tolist()} .. "
+                       f"{np.round(self.upper, 3).tolist()} rad")
+        elif self.in_collision():
+            problem = f"is in collision: {self.collisions()}"
+        if problem:
+            self._reset_at(None, seed, self.home)
+            raise ValueError(f"q_start {np.round(q, 3).tolist()} rad {problem}")
+        return self.get_state()
+
+    def _reset_at(self, layout_csv, seed, q):
+        """reset() without checks: arm at joint angles q."""
         if layout_csv is not None:
             layout = scene.load_csv_layout(layout_csv)
         else:
@@ -129,24 +154,27 @@ class RobotSim:
         m, d = self.model, self.data
         mujoco.mj_resetData(m, d)
         obj = scene.object_row(self.layout)
-        d.qpos[self._arm_q] = self.home
+        d.qpos[self._arm_q] = q
         d.qpos[self._obj_q] = [obj["x"], obj["y"], 0.0]
-        d.ctrl[self._pos_act] = self.home
+        d.ctrl[self._pos_act] = q
         d.ctrl[self._vel_act] = 0.0
-        self._target = self.home.copy()
+        self._target = np.array(q, float)
         self.set_gripper(False)
         mujoco.mj_forward(m, d)
-        return self.get_state()
 
     def step(self, joint_targets):
         """One control step (0.02 s) towards absolute joint angles (rad), shape (3,).
 
-        Targets are clipped to the joint limits. The velocity servo gets the
-        speed implied by the change of target, so a smoothly moving target is
-        followed without lag.
+        Targets are clipped to the joint limits. The motor target then moves
+        towards them by at most MAX_JOINT_STEP (0.04 rad = 2 rad/s x 0.02 s) per
+        joint per step, so a far target is approached at the speed cap instead
+        of being jumped to. The velocity servo gets the matching speed, so a
+        smoothly moving target is followed without lag.
         """
-        target = np.clip(np.asarray(joint_targets, float).reshape(3), self.lower, self.upper)
-        velocity = np.clip((target - self._target) / S.CONTROL_DT, -S.MAX_JOINT_SPEED, S.MAX_JOINT_SPEED)
+        wanted = np.clip(np.asarray(joint_targets, float).reshape(3), self.lower, self.upper)
+        delta = np.clip(wanted - self._target, -S.MAX_JOINT_STEP, S.MAX_JOINT_STEP)
+        target = self._target + delta
+        velocity = delta / S.CONTROL_DT
         self._target = target
         d = self.data
         d.ctrl[self._pos_act] = target
@@ -182,7 +210,7 @@ class RobotSim:
     # ------------------------------------------------------------ helpers
     @property
     def target(self):
-        """Last joint targets sent with step()."""
+        """Joint targets the motors are following now (after the per-step speed limit)."""
         return self._target.copy()
 
     @property

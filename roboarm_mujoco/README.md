@@ -77,6 +77,7 @@ Not owned by this folder: `environments/` (layout CSVs and `layout.py`, environm
 from roboarm_mujoco.robot_api import RobotSim
 sim = RobotSim()                                   # default layout
 state = sim.reset(layout_csv=None, seed=None)      # None keeps the current layout
+state = sim.reset(q_start=[1.6, -0.9, -2.2])       # start at these angles (rad) instead of home
 state = sim.step(np.array([1.6, -0.9, -2.2]))      # absolute joint targets (rad), advances 0.02 s
 sim.set_gripper(True)                              # close (squeeze) / False = open
 sim.get_state()                                    # dict, see below
@@ -104,9 +105,13 @@ The box resting on a table (or on the floor), and the fingers touching the box, 
 Details:
 
 - `step()` clips targets to the joint limits.
-- Each joint has a position servo plus a velocity servo. The velocity servo gets the speed implied by consecutive targets (capped at 2 rad/s), so a smoothly moving target is followed without lag.
-- Large jumps between consecutive targets make fast, violent motions. That is real physics, worth knowing for RL action design.
+- **Speed limit (since 2026-12-02):** each step, every joint's motor target moves **at most 0.04 rad** towards the requested angle (`settings.MAX_JOINT_STEP` = 2 rad/s × 0.02 s). A far target is approached at 2 rad/s instead of being jumped to, so RL actions and RRT-Connect paths have the same speed limit.
+  - Before this change only the velocity reference was capped. A 1 rad jump moved the arm at about 10 rad/s.
+  - Measured now: the real joints overshoot the cap briefly when a fast move starts (up to about 3 rad/s for 2–3 steps, because the light wrist is jerked by the other joints), then move at 2.0 rad/s.
+- Each joint has a position servo plus a velocity servo. The velocity servo gets the speed of the motor target, so a smoothly moving target is followed without lag. `sim.target` is the motor target after the speed limit.
+- `reset(q_start=...)` starts the arm at those 3 joint angles (rad); `None` = home. It raises `ValueError` if the angles are outside the joint limits or the arm is in collision there; the sim is then left at home.
 - `reset(seed=...)` stores `sim.rng` for the planner. The physics itself is deterministic.
+- **Results recorded before the speed limit:** runs at speed factors above about ×2.2 (2 rad/s ÷ `config.JOINT_SPEED` 0.9 rad/s) asked for more than 2 rad/s. In the grip/speed sweep (`results/grip_sweep_20261128_*.csv`) the ×3 column ran at 2.7 rad/s. Those files are kept as they were; rerunning them now would cap ×3 at 2 rad/s.
 
 Extra (not part of the contract):
 
