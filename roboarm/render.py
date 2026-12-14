@@ -221,7 +221,7 @@ class Renderer:
             fill = C["human_contact"] if contact else (C["human"] if person else C["mover"])
             if sim.guard.policy != "none":
                 # the separation the robot tries to keep (dashed outline)
-                base = (cfg.HUMAN_MARGIN if sim.guard.policy == "replan" else cfg.STOP_DISTANCE)
+                base = (cfg.HUMAN_MARGIN if sim.guard.policy.startswith("replan") else cfg.STOP_DISTANCE)
                 ring = to_screen(safety_polygon(h, t, base))
                 for p0, p1 in zip(ring, np.roll(ring, -1, axis=0)):
                     dashed_line(layer, edge + (170,), p0, p1, 6, 2)

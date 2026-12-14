@@ -84,6 +84,7 @@ HUMAN_PATTERN = "random"       # "walk" (regular back and forth) or "random" (ir
 HUMAN_SEED = 7                 # seed of the "random" pattern (repeatable motion)
 HUMAN_REGION = (0.75, 2.3)     # x range (m) the person walks in: between the robot base and table B
 HUMAN_HEIGHT = 1.80            # m (body drawn as a capsule standing on the floor)
+HUMAN_FLOOR_Y = 0.0            # m: bottom of the body (0 = standing on the floor; a table top for a hand)
 HUMAN_RADIUS = 0.25            # m (half the body width in this side view)
 HUMAN_WALK_SPEED = 0.8         # m/s for the "walk" pattern
 HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
@@ -120,7 +121,15 @@ MOVER_SEED_OFFSET = 1000       # the mover's random seed is HUMAN_SEED + this (i
 #            resume when the gap is larger than RESUME_DISTANCE
 #   "replan" every REPLAN_PERIOD s check the rest of the current motion against
 #            the person (inflated by HUMAN_MARGIN); if unsafe, RRT-Connect again
+#   "replan_heat"       the same, new path from the heat-method geodesic (geodesic_replan.py)
+#   "replan_repulsive"  the same, in the repulsive metric 1 + REPULSIVE_BETA / gap^2
 HUMAN_POLICY = "replan"
+REPULSIVE_COMFORT = 0.0       # m: replan_repulsive also replans a SAFE motion that passes closer than this (0 = off)
+COMFORT_MOVE = 0.1             # m the person must move before such a comfort replan is tried again
+WAIT_RETREAT = False           # replan_heat / replan_repulsive: when the person blocks the END of the motion,
+                               # move to the nearest pose >= WAIT_GAP from them and wait there (False = wait in place)
+WAIT_GAP = 0.5                 # m between the arm and the person at the waiting pose
+REPULSIVE_BETA = 0.08          # m^2: cost 2 at 28 cm from the person, 9 at 10 cm (repulsion.py; hand-picked)
 HUMAN_MARGIN = 0.2             # m kept from the person by "replan" (the base margin m0, see HUMAN_MARGIN_MODE)
 STOP_DISTANCE = 0.2            # m: "stop" halts below this gap (base value, see HUMAN_MARGIN_MODE)
 RESUME_DISTANCE = 0.4          # m: "stop" resumes above this gap (base value, see HUMAN_MARGIN_MODE)

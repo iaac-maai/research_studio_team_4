@@ -178,7 +178,9 @@ class Simulation:
         self.guard = HumanGuard(policy, self.guard.rng)
         self.guard.stats = stats
         text = {"none": "ignore the person", "stop": "stop when the person is near",
-                "replan": "replan around the person"}[policy]
+                "replan": "replan around the person (RRT-Connect)",
+                "replan_heat": "replan around the person (heat-method geodesic)",
+                "replan_repulsive": "replan away from the person (repulsive geodesic)"}[policy]
         self.set_status(f"Reaction to the person: {policy} ({text}).")
 
     def remaining_move_path(self):

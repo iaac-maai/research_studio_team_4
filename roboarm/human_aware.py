@@ -8,6 +8,11 @@ follows it, a "policy" decides every frame whether the arm may keep moving:
   stop    baseline: STOP when the person is closer than STOP_DISTANCE and wait
           until the gap is larger than RESUME_DISTANCE (hysteresis, so the arm
           does not flicker between moving and stopped at the threshold)
+  replan_heat / replan_repulsive
+          the same, but the new path comes from the heat-method geodesic on the
+          joint grid (geodesic_replan.py): the shortest path around the person's
+          safety zone, or (repulsive) the shortest in the metric 1 + beta/gap^2,
+          which keeps the arm away from the person, not just outside the margin
   replan  every REPLAN_PERIOD seconds, check whether the REST of the current
           motion still keeps HUMAN_MARGIN from the person where the person is
           NOW. If not, run RRT-Connect again from the current pose to the end of
@@ -45,7 +50,9 @@ import config as cfg
 from collision import CollisionChecker
 from planner import PlanningProblem, make_planner, shortcut_path
 
-POLICIES = ("none", "stop", "replan")
+POLICIES = ("none", "stop", "replan", "replan_heat", "replan_repulsive")
+# planner used by each replanning policy (same trigger, same checks, same shortcut budget)
+REPLAN_PLANNERS = {"replan": "rrt", "replan_heat": "heat", "replan_repulsive": "repulsive"}
 MARGIN_MODES = ("fixed", "speed", "directional", "predicted")
 
 
@@ -198,6 +205,10 @@ class HumanGuard:
             raise ValueError(f"unknown policy {policy!r}; use one of {POLICIES}")
         self.policy = policy
         self.rng = rng if rng is not None else np.random.default_rng(0)
+        self.geodesic = None
+        if REPLAN_PLANNERS.get(policy) in ("heat", "repulsive"):
+            from geodesic_replan import GeodesicReplanner
+            self.geodesic = GeodesicReplanner(REPLAN_PLANNERS[policy])
         self.reset()
 
     def reset(self):
@@ -208,7 +219,7 @@ class HumanGuard:
         self._busy = 0.0            # simulated seconds still "spent" computing (REPLAN_TIME_CHARGE)
         self._recheck = False       # check the new path as soon as the charge is paid
         self.stats = {"stops": 0, "stopped_s": 0.0, "replan_checks": 0, "replans": 0,
-                      "replans_ok": 0, "replan_compute_s": 0.0, "charged_s": 0.0}
+                      "replans_ok": 0, "replan_compute_s": 0.0, "charged_s": 0.0, "prep_s": 0.0}
 
     # ------------------------------------------------------------ helpers
     def _set_hold(self, hold, reason=""):
@@ -248,12 +259,116 @@ class HumanGuard:
         self._set_hold(hold, "person nearby: waiting")
 
     # ------------------------------------------------------------ replanning
+    def _rest_gap(self, sim, path):
+        """Smallest gap (m) between the arm along `path` and any moving body, now."""
+        from repulsion import arm_person_gap, densify_path
+        Q = densify_path(np.asarray(path, float), 5) if len(path) > 1 else np.asarray(path, float)
+        return float(min(arm_person_gap(sim.robot, h, Q, sim.finger, sim.held, sim.env.time).min()
+                         for h in sim.env.humans))
+
+    def _path_until(self, sim, s_end):
+        """Poses of the current move from the arm's pose to arc length s_end (inclusive)."""
+        step = sim.plan.steps[sim.step_index]
+        P, cum = np.asarray(step.path, float), sim._cum
+        j0 = int(np.searchsorted(cum, sim.step_s, side="right"))
+        j1 = int(np.searchsorted(cum, s_end + 1e-9, side="right"))
+        return np.vstack([sim.q[None], P[j0:j1]])
+
+    def _try_retreat(self, sim, step):
+        """WAIT_RETREAT: the person blocks the end of this motion. If the arm is closer than
+        WAIT_GAP to them, move to the nearest pose WAIT_GAP away and wait there (the same guard
+        then checks the way to the goal every REPLAN_PERIOD). Compute measured and charged."""
+        if not cfg.WAIT_RETREAT or self.geodesic is None or not sim.env.humans:
+            return
+        if self._rest_gap(sim, sim.q[None]) >= cfg.WAIT_GAP:
+            return                                    # already waiting far enough away
+        self.stats["retreats"] = self.stats.get("retreats", 0) + 1
+        t0 = time.perf_counter()
+        to_wait, tail, _, prep = self.geodesic.retreat(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
+        self.stats["replan_compute_s"] += compute
+        self._busy += compute_charge(compute)
+        if to_wait is None:
+            return
+        self.stats["retreats_ok"] = self.stats.get("retreats_ok", 0) + 1
+        to_wait = np.asarray(to_wait, float)
+        s_wait = float(np.sum(np.linalg.norm(np.diff(to_wait, axis=0), axis=1)))
+        sim.replace_current_move(np.vstack([to_wait, np.asarray(tail, float)[1:]]))
+        self._retreat = (sim.step_index, s_wait)
+        self._set_hold(self._busy > 0, "moving away from the person to wait")
+
+    def _rest_cost(self, sim, path):
+        """Repulsive cost (integral of 1 + beta/gap^2 along the joint path) of a path, now."""
+        from geodesic_replan import _BodiesRepulsion, _safety_parts
+        from collision import CollisionChecker
+        parts = [(h, 0.0, 0.0) for h in sim.env.humans]
+        chk = CollisionChecker(sim.robot, sim.env.without_humans(), sim.held, gripper_closed=sim.held is not None)
+        return _BodiesRepulsion(parts, self.geodesic.beta, sim.env.time).path_cost(path, chk)[0]
+
+    def _comfort_replan(self, sim, step, rest):
+        """replan_repulsive only (REPULSIVE_COMFORT > 0): the rest of the motion is SAFE but
+        passes closer than the comfort distance to the person. Then the arm does NOT stop:
+        it keeps following its (safe) path while the repulsive replan runs "in the background".
+        To be honest about that time, the new path starts from the pose the arm will have
+        reached after `est` seconds along its current path, and is used only if the measured
+        compute time was within `est` (else it is discarded as too late: the arm simply goes on).
+        The new path is kept only if its repulsive cost is at least 5 % lower than the old rest. Tried again only
+        after the person has moved COMFORT_MOVE m. Compute is recorded in comfort_compute_s."""
+        comfort = cfg.REPULSIVE_COMFORT
+        if self.policy != "replan_repulsive" or not comfort or sim._cum is None or getattr(self, "_retreat", None):
+            return
+        xs = tuple(float(h.position(sim.env.time)[0]) for h in sim.env.humans)
+        last = getattr(self, "_comfort_last", None)
+        if last is not None and last[0] == sim.step_index and \
+                max(abs(a - b) for a, b in zip(last[1], xs)) < cfg.COMFORT_MOVE:
+            return
+        gap = self._rest_gap(sim, rest)
+        if gap >= comfort:
+            return
+        if self._rest_gap(sim, np.asarray(step.path, float)[-1:]) < gap + 0.02:
+            # the closest point is the END pose of the move: no other path can avoid it
+            self.stats["comfort_end_limited"] = self.stats.get("comfort_end_limited", 0) + 1
+        est = getattr(self, "_comfort_est", 0.3)
+        v = cfg.JOINT_SPEED * step.speed_factor * sim.speed
+        cum, P = sim._cum, np.asarray(step.path, float)
+        s_split = sim.step_s + est * v
+        if s_split >= cum[-1] - 1e-6:
+            return
+        self._comfort_last = (sim.step_index, xs)
+        i = int(np.searchsorted(cum, s_split, side="right") - 1)
+        f = (s_split - cum[i]) / max(cum[i + 1] - cum[i], 1e-12)
+        q_split = P[i] + f * (P[i + 1] - P[i])
+        j = int(np.searchsorted(cum, sim.step_s, side="right"))
+        prefix = [sim.q] + list(P[j:i + 1]) + [q_split]
+        self.stats["comfort_replans"] = self.stats.get("comfort_replans", 0) + 1
+        t0 = time.perf_counter()
+        path, _, prep = self.geodesic.plan(sim.robot, sim.env, q_split, step.path[-1], sim.held, self.rng)
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
+        self.stats["comfort_compute_s"] = self.stats.get("comfort_compute_s", 0.0) + compute
+        if compute > est:
+            self.stats["comfort_late"] = self.stats.get("comfort_late", 0) + 1
+            self._comfort_est = min(1.5 * compute, 3.0)
+            return
+        if path is None:
+            return
+        new = np.vstack([np.asarray(prefix, float), np.asarray(path, float)[1:]])
+        if self._rest_cost(sim, new) < 0.95 * self._rest_cost(sim, rest):
+            self.stats["comfort_replans_ok"] = self.stats.get("comfort_replans_ok", 0) + 1
+            sim.replace_current_move(new)
+
     def _update_replan(self, sim, dt):
         from pick_place import Move
         step = sim.plan.steps[sim.step_index] if sim.step_index < len(sim.plan.steps) else None
         if not isinstance(step, Move):
             self._set_hold(False)
             return
+        retreat = getattr(self, "_retreat", None)
+        if retreat is not None and retreat[0] != sim.step_index:
+            retreat = self._retreat = None
+        if retreat is not None and sim.step_s >= retreat[1] - 1e-9:
+            self._set_hold(True, "waiting away from the person")   # arrived: wait here
         self._timer += dt
         new_step = self._checked_step != sim.step_index
         if not new_step and self._timer < cfg.REPLAN_PERIOD:
@@ -264,23 +379,44 @@ class HumanGuard:
         closed = sim.held is not None
         rest = np.vstack([sim.q[None], sim.remaining_move_path()])
         checker = person_checker(sim.robot, sim.env.humans, sim.env.time, cfg.HUMAN_MARGIN, sim.held, closed)
+        if retreat is not None and sim.step_s < retreat[1] - 1e-9:
+            # still on the way to the waiting pose: only that part must be safe now
+            to_wait = self._path_until(sim, retreat[1])
+            if checker.path_valid(to_wait):
+                self._set_hold(False)
+                return
+            self._retreat = retreat = None          # the way out got blocked: fall back to replanning
         if checker.path_valid(rest):
+            self._retreat = None
             self._set_hold(False)
+            if step.kind in ("transit", "carry"):
+                self._comfort_replan(sim, step, rest)
             return
         if step.kind not in ("transit", "carry"):
             self._set_hold(True, "person near the straight approach: waiting")
             return
         self.stats["replans"] += 1
         t0 = time.perf_counter()
-        path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
-        compute = time.perf_counter() - t0
+        prep = 0.0
+        if self.geodesic is not None:
+            path, message, prep = self.geodesic.plan(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        else:
+            path, message = replan_move(sim.robot, sim.env, sim.q, step.path[-1], sim.held, self.rng)
+        # the one-off static map (independent of the person) is reported apart, not charged
+        self.stats["prep_s"] += prep
+        compute = time.perf_counter() - t0 - prep
         self.stats["replan_compute_s"] += compute
         self._busy = compute_charge(compute)
         self._recheck = False       # only a NEW path is checked again right after the charge
         if path is None:
+            fails = self.stats.setdefault("fail_reasons", {})
+            fails[message] = fails.get(message, 0) + 1
             self._set_hold(True, f"no safe path ({message}): waiting")
+            if retreat is None and "blocks the end" in message:
+                self._try_retreat(sim, step)
             return
         self.stats["replans_ok"] += 1
+        self._retreat = None
         sim.replace_current_move(path)
         # With a compute charge the arm waits, then the new path is checked against
         # where the person is by then (a failed query just waits for the next check)

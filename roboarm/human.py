@@ -268,10 +268,12 @@ def default_human(pattern=None, seed=None, region=None, behaviour=None):
     if pattern == "walk":
         traj = back_and_forth(x_min, x_max)
     elif pattern == "random":
-        traj = random_walk(np.random.default_rng(seed), x_min, x_max)
+        traj = random_walk(np.random.default_rng(seed), x_min, x_max, speed_range=cfg.HUMAN_SPEED_RANGE,
+                           min_leg=min(0.3, (x_max - x_min) / 3))
     else:
         raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
-    return Human("Person", traj, yields=behaviour == "yields")
+    return Human("Person", traj, height=cfg.HUMAN_HEIGHT, radius=cfg.HUMAN_RADIUS,
+                 floor_y=getattr(cfg, "HUMAN_FLOOR_Y", 0.0), yields=behaviour == "yields")
 
 
 def default_mover(kind=None, pattern=None, seed=None):

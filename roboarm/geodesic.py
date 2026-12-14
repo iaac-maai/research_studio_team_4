@@ -38,6 +38,7 @@ Limits (stated in the README):
 
 Needs scipy (sparse matrices, linear solvers and Dijkstra).
 """
+import copy
 import itertools
 from collections import OrderedDict
 import time
@@ -181,15 +182,9 @@ class HeatSolver:
         # then flows less easily through it (conductance 1 / c^2 on each face), and in
         # step (2) the unit direction is stretched to length c, so that |grad phi| ~ c:
         # phi is the distance in the metric c * (ordinary length). With c = 1 nothing changes.
-        self.c = np.ones(m) if cost is None else np.asarray(cost, float)[self.cells]
-        if np.any(~np.isfinite(self.c)) or np.any(self.c < 1.0 - 1e-12):
-            raise ValueError("cost must be finite and >= 1 on every free cell")
-        L_heat = L
-        if cost is not None and not np.all(self.c == 1.0):
-            w = 1.0 / (0.5 * (self.c[li] + self.c[lj])) ** 2
-            W = sp.coo_matrix((w, (li, lj)), shape=(m, m)).tocsr()
-            W = W + W.T
-            L_heat = ((W - sp.diags(np.asarray(W.sum(axis=1)).ravel())) / h ** 2).tocsc()
+        self._L = L
+        self.c = self._check_cost(cost)
+        self.stretch = self.c                                    # length of X in step (2)
 
         # neighbour of every cell one step up / down each axis (-1 = blocked or off the grid)
         shape = np.array(grid.shape)
@@ -205,12 +200,55 @@ class HeatSolver:
 
         # (1) heat flow matrix, (3) Poisson matrix with one anchor cell per region removed
         self.t = t_factor * h ** 2
-        self._heat = splu((sp.identity(m, format="csc") - self.t * L_heat).tocsc())
+        self._heat = self._heat_factor(self.c)
         anchors = np.unique(self.region, return_index=True)[1]
         self.rest = np.setdiff1d(np.arange(m), anchors)
         self._poisson = splu((-L[self.rest][:, self.rest]).tocsc()) if len(self.rest) else None
         self.build_time = time.perf_counter() - t0
         self.queries = 0
+
+    def _check_cost(self, cost):
+        c = np.ones(self.m) if cost is None else np.asarray(cost, float)[self.cells]
+        if np.any(~np.isfinite(c)) or np.any(c < 1.0 - 1e-12):
+            raise ValueError("cost must be finite and >= 1 on every free cell")
+        return c
+
+    def _heat_factor(self, c):
+        """LU factorisation of the heat-flow matrix (I - t L_c), where L_c is the Laplacian
+        with conductance 1 / c^2 on each face (c = mean cost of its two cells)."""
+        import scipy.sparse as sp
+        from scipy.sparse.linalg import splu
+        m, h = self.m, self.grid.h
+        L_heat = self._L
+        if not np.all(c == 1.0):
+            li, lj = self.face_i, self.face_j
+            w = 1.0 / (0.5 * (c[li] + c[lj])) ** 2
+            W = sp.coo_matrix((w, (li, lj)), shape=(m, m)).tocsr()
+            W = W + W.T
+            L_heat = ((W - sp.diags(np.asarray(W.sum(axis=1)).ravel())) / h ** 2).tocsc()
+        return splu((sp.identity(m, format="csc") - self.t * L_heat).tocsc())
+
+    def reweighted(self, cost, blocked=None):
+        """A copy of this solver for a NEW metric on the SAME free cells (e.g. a person
+        who moved): it shares the free cells, the neighbours and the Poisson
+        factorisation, and only factorises the heat-flow matrix again.
+
+        blocked: optional bool array of grid.size. Blocked cells stay in the matrices
+        but act as an obstacle: give them a very large cost (heat hardly enters them)
+        and X = 0 there in step (2), so they add no "distance" of their own. Paths
+        must still avoid them (descend on free & ~blocked).
+        """
+        t0 = time.perf_counter()
+        new = copy.copy(self)
+        new.c = self._check_cost(cost)
+        new.stretch = new.c.copy()
+        if blocked is not None:
+            b = np.asarray(blocked, bool)[self.cells]
+            new.stretch[b] = 0.0
+        new._heat = new._heat_factor(new.c)
+        new.queries = 0
+        new.build_time = time.perf_counter() - t0
+        return new
 
     def distance(self, sources):
         """Geodesic distance from `sources` (flat cell indices of the grid) to every free
@@ -239,7 +277,7 @@ class HeatSolver:
         norm = np.linalg.norm(grad, axis=1)
         X = np.zeros_like(grad)
         ok = norm > 0
-        X[ok] = -grad[ok] / norm[ok, None] * self.c[ok, None]
+        X[ok] = -grad[ok] / norm[ok, None] * self.stretch[ok, None]
 
         # (3) divergence of X (flux through the faces shared by two free cells), then L phi = div X
         fi, fj, ax = self.face_i, self.face_j, self.face_axis
