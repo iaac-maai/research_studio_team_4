@@ -45,7 +45,8 @@ def build_widgets(sim, renderer):
         ("Plan to goal", sim.request_joint_plan, None, idle, "J"),
         ("Default layout", sim.restore_default_layout, None, idle, "D"),
         ("Help", toggle("help"), lambda: show["help"], None, "H"),
-        ("Person", sim.toggle_human, lambda: bool(sim.env.humans), None, "W"),
+        ("Person", sim.toggle_human, lambda: sim.human is not None, None, "W"),
+        ("Cart", sim.toggle_mover, lambda: sim.mover is not None, None, "X"),
         (lambda: f"React: {sim.guard.policy}", sim.set_human_policy, lambda: sim.guard.policy != "none", None, "M"),
     ]
     buttons = []
@@ -84,6 +85,10 @@ def main(argv=None):
     parser.add_argument("--show", default="", help="comma list of views to enable: tree,cspace,collision,help")
     parser.add_argument("--human", choices=["walk", "random"], default=None,
                         help="add a moving person: regular back-and-forth walk or irregular random walk")
+    parser.add_argument("--mover", choices=sorted(cfg.MOVERS), default=None,
+                        help="add a moving obstacle that is not a person (config.MOVERS), e.g. a cart near table A")
+    parser.add_argument("--mover-pattern", choices=["walk", "random"], default=None,
+                        help="how the moving obstacle moves (default config.MOVER_PATTERN)")
     parser.add_argument("--policy", choices=["none", "stop", "replan"], default=cfg.HUMAN_POLICY,
                         help="how the arm reacts to the person: ignore, stop when near, or replan")
     parser.add_argument("--time", type=float, default=0.0, help="(with --screenshot) simulated seconds to run")
@@ -111,6 +116,8 @@ def main(argv=None):
     widgets = build_widgets(sim, renderer)
     if args.human:
         sim.toggle_human(args.human)
+    if args.mover:
+        sim.toggle_mover(args.mover, args.mover_pattern)
     sim.set_human_policy(args.policy)
     if args.plan:
         sim.request_plan()
@@ -207,6 +214,8 @@ def handle_key(event, sim, renderer, pygame):
         sim.toggle_ik_compare()
     elif k == pygame.K_w:
         sim.toggle_human()
+    elif k == pygame.K_x:
+        sim.toggle_mover()
     elif k == pygame.K_m:
         sim.set_human_policy()
     elif k == pygame.K_v:

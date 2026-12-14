@@ -162,9 +162,9 @@ def replan_move(robot, env, q, goal, held, rng, margin=cfg.HUMAN_MARGIN,
     free = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.PLANNING_MARGIN)
     tight = CollisionChecker(robot, scene, held, gripper_closed=closed, margin=cfg.SAFETY_MARGIN)
     if not tight.is_valid(q):
-        return None, "the person is too close to the arm"
+        return None, "a moving body (person or cart) is too close to the arm"
     if not tight.is_valid(goal):
-        return None, "the person blocks the end of the motion"
+        return None, "a moving body (person or cart) blocks the end of the motion"
     checker = free if (free.is_valid(q) and free.is_valid(goal)) else tight
     problem = PlanningProblem(checker, robot.lower, robot.upper)
     res = make_planner(backend).plan(np.asarray(q, float), [np.asarray(goal, float)], problem,

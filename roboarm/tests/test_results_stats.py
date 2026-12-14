@@ -87,3 +87,16 @@ def test_old_walk_files_are_recognised_by_their_name(tmp_path):
     path = tmp_path / "human_benchmark_walk_d0.20_directional_20261202_145327.csv"
     _write(path, [_row(1, "stop", True)], old)
     assert read_rows([str(path)])[0]["pattern"] == "walk"
+
+
+def test_mover_runs_are_a_separate_scene_and_count_hits(tmp_path):
+    fields = list(_row(1, "stop", True, mover="cart", mover_pattern="random", mover_moving_contact_s="0.5",
+                       detour_ratio="1.2"))
+    _write(tmp_path / "m.csv", [_row(1, "stop", True, mover="cart", mover_pattern="random",
+                                     mover_moving_contact_s="0.5", detour_ratio="1.2")], fields)
+    _write(tmp_path / "p.csv", [_row(1, "stop", True)], list(_row(1, "stop", True)))
+    groups = group(read_rows([str(tmp_path / "m.csv"), str(tmp_path / "p.csv")]))
+    assert len(groups) == 2
+    cart = [g for k, g in groups.items() if "cart" in k][0]
+    s = summarise_group(cart)
+    assert s["mover_hits"] == 1 and s["detour_mean"] == pytest.approx(1.2)
