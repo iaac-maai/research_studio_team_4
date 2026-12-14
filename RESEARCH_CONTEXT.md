@@ -2,7 +2,7 @@
 
 ## Setting
 
-IAAC Barcelona, Master's in AI Applied to Architecture.
+IAAC Barcelona, Master's in AI for Architecture and Business Innovation.
 Smart Construction Research Studio — Operable Futures.
 Team: Emma, Amelia and Karthik.
 
