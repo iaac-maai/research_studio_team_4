@@ -11,6 +11,9 @@ Models (each returns a mean position and an uncertainty for future instants):
                        reactions in human_aware.py assume today)
   constant_velocity    straight line fitted to the last PREDICTION_WINDOW s of
                        observations, continued into the future
+  slowing              curve x + v*T + a*T^2/2 fitted to the last PREDICTION_ACCEL_WINDOW s
+                       (the tennis formula): also estimates braking, and a braking
+                       object STOPS at zero speed instead of rolling back
   kalman               Kalman filter with a constant-velocity model: filters
                        the sensor noise and propagates its own uncertainty
   reachable            no guess about direction: anywhere the person can reach
@@ -36,7 +39,7 @@ import numpy as np
 import config as cfg
 from geometry import convex_hull
 
-MODELS = ("snapshot", "constant_velocity", "kalman", "reachable")
+MODELS = ("snapshot", "constant_velocity", "slowing", "kalman", "reachable")
 
 
 # --------------------------------------------------------------------------- #
@@ -85,6 +88,21 @@ def _future_times(t, horizon, dt):
     return t + dt * np.arange(1, n + 1)
 
 
+def _slowing_position(x_t, v, a, tau):
+    """Position tau s after now for speed v and acceleration a, like a rolling ball:
+    when it is braking (a against v) it STOPS once its speed reaches zero instead of
+    rolling back; when speeding up, its speed is capped at PREDICTION_MAX_SPEED."""
+    if abs(a) < 1e-12:
+        return x_t + v * tau
+    if v * a < 0:                                            # braking
+        te = min(tau, -v / a)                                # time until it stops
+        return x_t + v * te + 0.5 * a * te ** 2
+    vmax = max(cfg.PREDICTION_MAX_SPEED, abs(v))             # speeding up (or starting from rest)
+    te = min(tau, (vmax - abs(v)) / abs(a))                  # time until top speed
+    v_end = v + a * te
+    return x_t + v * te + 0.5 * a * te ** 2 + v_end * (tau - te)
+
+
 def predict(times, xs, t, horizon, dt, model="kalman"):
     """Predict the person's x over (t, t + horizon] every dt seconds from past
     observations (times <= t, xs). Returns a Prediction."""
@@ -124,6 +142,24 @@ def predict(times, xs, t, horizon, dt, model="kalman"):
         sigma_fit = np.sqrt(cov[0, 0] + 2 * cov[0, 1] * tau + cov[1, 1] * tau ** 2)
         mean = x_t + v * tau
         sigma = sigma_fit + 0.5 * accel * tau ** 2           # the person may change speed
+        return Prediction(future, mean, sigma)
+
+    if model == "slowing":
+        w = times >= t - cfg.PREDICTION_ACCEL_WINDOW - 1e-9
+        tw, xw = times[w], xs[w]
+        if len(tw) < 3:
+            tw, xw = times[-3:], xs[-3:]
+        if len(tw) < 3:                                      # too few points for a curve: fall back to a line
+            return predict(times, xs, t, horizon, dt, "constant_velocity")
+        # least-squares curve x = x_t + v * s + a * s^2 / 2, with s = time - t (the tennis formula)
+        s = tw - t
+        A = np.column_stack([np.ones_like(s), s, 0.5 * s ** 2])
+        (x_t, v, a), *_ = np.linalg.lstsq(A, xw, rcond=None)
+        mean = np.array([_slowing_position(x_t, v, a, h) for h in tau])
+        J = np.column_stack([np.ones_like(tau), tau, 0.5 * tau ** 2])
+        cov = noise ** 2 * np.linalg.inv(A.T @ A)          # parameter uncertainty from the sensor noise
+        sigma_fit = np.sqrt(np.einsum("ij,jk,ik->i", J, cov, J))
+        sigma = sigma_fit + 0.5 * accel * tau ** 2           # it may be pushed again or change its braking
         return Prediction(future, mean, sigma)
 
     # Kalman filter, state (x, v), white-acceleration model, over the last few seconds

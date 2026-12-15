@@ -91,6 +91,9 @@ HUMAN_PAUSE = 1.5              # s stop at each end of the "walk" pattern
 HUMAN_SPEED_RANGE = (0.3, 1.4) # m/s for each leg of the "random" pattern (1.4 ~ brisk walk)
 HUMAN_PAUSE_RANGE = (0.5, 3.0) # s for the random stops of the "random" pattern
 HUMAN_RANDOM_LEGS = 8          # legs before the "random" pattern repeats
+ROLL_DECEL_RANGE = (0.3, 0.6)  # m/s^2: how fast the "rolling" pattern slows down after each push (ASSUMED).
+                               # Push speed = sqrt(2 a d) <= ~1.36 m/s over the 1.55 m HUMAN_REGION,
+                               # below PREDICTION_MAX_SPEED, so the "reachable" model still applies
 HUMAN_BEHAVIOUR = "oblivious"  # "oblivious": walks into the arm if it is in the way (as before)
                                # "yields": stops instead of stepping closer than HUMAN_YIELD_DISTANCE
                                # to the robot, then carries on (a real worker would not walk into it)
@@ -165,6 +168,7 @@ HUMAN_MARGIN_MAX = 1.0         # m: upper limit of the speed-dependent separatio
 PREDICTION_SENSOR_RATE = 10.0    # Hz: how often the (simulated) sensor reports the person's position
 PREDICTION_SENSOR_NOISE = 0.03   # m: standard deviation of each reported position
 PREDICTION_WINDOW = 0.5          # s of past observations for the constant-velocity fit
+PREDICTION_ACCEL_WINDOW = 1.0    # s of past observations for the "slowing" model's curve fit
 PREDICTION_KALMAN_HISTORY = 3.0  # s of past observations the Kalman filter runs over
 PREDICTION_MAX_ACCEL = 2.0       # m/s^2: how fast the person may change speed (uncertainty growth).
                                  # Calibrated: smallest value with >= 95 % coverage at 0.5 s on seeds 1-10
