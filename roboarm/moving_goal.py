@@ -29,8 +29,18 @@ Scenario
 * One planner object is kept for the whole run, so the geodesic planners reuse their
   map of the free cells and (heat) the factorised matrices after the first query.
 
-Simplifications: no lead / prediction of the target (it aims where the target is
-now); the place itself (descending onto a moving tray) is not simulated; no person.
+Aim (--aim):
+* "now" (default): at every update the arm aims where the tray IS now.
+* "predicted": like a tennis player running to where the ball WILL be. The arm
+  sees the tray only through a simulated sensor (prediction.Sensor: 10 Hz, 3 cm
+  noise, past readings only), predicts the tray's x with a prediction.py model
+  (--prediction-model), and aims where the tray will be when the arm arrives.
+  Arrival time = straight joint-space distance to the IK posture / JOINT_SPEED
+  (a lower bound: the planned path is often longer), found by a few rounds of
+  "predict -> IK -> how long to get there?". The prediction is clipped to the belt
+  range (the robot knows where the belt ends) but does not know the tray turns back.
+
+Simplifications: the place itself (descending onto a moving tray) is not simulated; no person.
 """
 import argparse
 import csv
@@ -41,6 +51,7 @@ import time
 import numpy as np
 
 import config as cfg
+import prediction as P
 from collision import CollisionChecker
 from environment import Environment
 from pick_place import TaskPlanner
@@ -48,10 +59,12 @@ from planner import PlanningProblem, make_planner, path_length, shortcut_path
 from robot import PlanarArm, rotation
 
 PLANNERS = ("rrt_connect", "geodesic_heat", "geodesic_dijkstra")
-FIELDS = ["planner", "seed", "belt_speed_m_s", "compute_charged", "success", "time_to_catch_s", "final_error_m",
+AIMS = ("now", "predicted")
+LEAD_ROUNDS = 3                     # rounds of predict -> IK -> travel time when aiming ahead
+FIELDS = ["planner", "seed", "belt_speed_m_s", "aim", "prediction_model", "compute_charged", "success", "time_to_catch_s", "final_error_m",
           "updates", "failed_updates", "compute_total_s", "compute_median_s", "compute_p95_s",
           "plan_median_s", "ik_median_s", "joint_path_length_rad", "tcp_path_length_m",
-          "grid_builds", "cache_hits", "message"]
+          "grid_builds", "cache_hits", "lead_median_s", "message"]
 
 
 def belt_x(t, speed, x_range, phase):
@@ -65,10 +78,25 @@ def belt_x(t, speed, x_range, phase):
     return lo + (s if s <= span else 2 * span - s)
 
 
-class Episode:
-    """One run: one planner, one seed, one belt speed."""
+class _Tray:
+    """What the simulated sensor looks at: the tray's centre on the belt."""
 
-    def __init__(self, backend, seed, speed, x_range=None, timeout=None, charge_compute=True):
+    def __init__(self, episode):
+        self.ep = episode
+
+    def position(self, t):
+        return np.array([belt_x(t, self.ep.speed, self.ep.x_range, self.ep.phase), self.ep.rest_y])
+
+
+class Episode:
+    """One run: one planner, one seed, one belt speed, one way of aiming."""
+
+    def __init__(self, backend, seed, speed, x_range=None, timeout=None, charge_compute=True,
+                 aim="now", prediction_model=None):
+        if aim not in AIMS:
+            raise ValueError(f"unknown aim {aim!r}; use one of {AIMS}")
+        self.aim = aim
+        self.prediction_model = (prediction_model or cfg.PREDICTION_MODEL) if aim == "predicted" else ""
         self.backend, self.seed, self.speed = backend, int(seed), float(speed)
         self.charge_compute = bool(charge_compute)
         self.x_range = tuple(cfg.MOVING_GOAL_BELT if x_range is None else x_range)
@@ -94,11 +122,44 @@ class Episode:
         self.planner = make_planner(backend)
         self.angle = np.radians(cfg.GRASP_ANGLE_DEG)
         self.rest_y = env.stations["B"].object_rest_center(env.object_size)[1] + cfg.APPROACH_HEIGHT
+        # the simulated sensor for aim="predicted" (its own seed: same readings for every planner)
+        self.sensor = P.Sensor(rng=np.random.default_rng(self.seed + 7919))
+        self.tray = _Tray(self)
+        self.lead_s = []                                   # how far ahead each update aimed (s)
+
+    def tcp_for(self, x):
+        """Where the tool must be for the held box to sit above the tray when its centre is at x."""
+        return np.array([x, self.rest_y]) - rotation(self.angle) @ self.held.rel_pos
 
     def target_tcp(self, t):
-        """Where the tool must be for the held box to sit above the tray at time t."""
-        centre = np.array([belt_x(t, self.speed, self.x_range, self.phase), self.rest_y])
-        return centre - rotation(self.angle) @ self.held.rel_pos
+        """Where the tool must be for the held box to sit above the tray at time t (the truth)."""
+        return self.tcp_for(belt_x(t, self.speed, self.x_range, self.phase))
+
+    def _aim_tcp(self, t):
+        """Where to aim at time t, and the IK postures there. 'now': the tray's current
+        position. 'predicted': where the sensor-based prediction says the tray will be
+        when the arm gets there (see the module docstring)."""
+        if self.aim == "now":
+            tcp = self.target_tcp(t)
+            return tcp, self.robot.ik_solutions(tcp, self.angle, self.rng, q_seed=self.q), 0.0
+        times, xs = self.sensor.observe(self.tray, t)      # past, noisy readings only
+        lo, hi = self.x_range
+        lead, tcp, sols = 0.0, None, []
+        for _ in range(LEAD_ROUNDS):
+            if lead < 1e-3:
+                x = float(np.clip(xs[-1], lo, hi))         # last reading: no time to look ahead
+            else:
+                pr = P.predict(times, xs, t, lead, lead, self.prediction_model)
+                x = float(np.clip(pr.mean[-1], lo, hi))
+            tcp = self.tcp_for(x)
+            sols = self.robot.ik_solutions(tcp, self.angle, self.rng, q_seed=self.q)
+            if not sols:
+                break
+            travel = min(float(np.linalg.norm(np.asarray(q) - self.q)) for q in sols) / cfg.JOINT_SPEED
+            if abs(travel - lead) < 0.05:
+                break
+            lead = travel
+        return tcp, sols, lead
 
     def error(self, t):
         return float(np.linalg.norm(self.robot.tcp(self.q) - self.target_tcp(t)))
@@ -107,7 +168,8 @@ class Episode:
         """IK for the target at time t, then a path from the current pose. Returns
         (path or None, ik seconds, plan seconds, message)."""
         t0 = time.perf_counter()
-        sols = self.robot.ik_solutions(self.target_tcp(t), self.angle, self.rng, q_seed=self.q)
+        _, sols, lead = self._aim_tcp(t)
+        self.lead_s.append(lead)
         t1 = time.perf_counter()
         checker = self.free
         goals = [q for q in sols if checker.is_valid(q)]
@@ -171,6 +233,7 @@ class Episode:
         pct = lambda xs, p: float(np.percentile(xs, p)) if xs else float("nan")
         return {
             "planner": self.backend, "seed": self.seed, "belt_speed_m_s": self.speed,
+            "aim": self.aim, "prediction_model": self.prediction_model,
             "compute_charged": self.charge_compute,
             "success": caught, "time_to_catch_s": t if caught else float("nan"),
             "final_error_m": self.error(t), "updates": len(computes), "failed_updates": failed,
@@ -178,19 +241,20 @@ class Episode:
             "compute_p95_s": pct(computes, 95), "plan_median_s": pct(plan_times, 50),
             "ik_median_s": pct(ik_times, 50), "joint_path_length_rad": joint_len,
             "tcp_path_length_m": tcp_len, "grid_builds": stats.get("grid_builds", ""),
-            "cache_hits": stats.get("cache_hits", ""), "message": message,
+            "cache_hits": stats.get("cache_hits", ""), "lead_median_s": pct(self.lead_s, 50),
+            "message": message,
         }
 
 
 def summarise(rows):
-    print(f"\n{'planner':18s} {'speed':>5s} {'caught':>7s} {'catch s (med)':>13s} "
+    print(f"\n{'planner':18s} {'aim':>9s} {'speed':>5s} {'caught':>7s} {'catch s (med)':>13s} "
           f"{'compute/update ms (med, p95)':>29s} {'joint rad (med)':>15s}")
-    keys = sorted({(r["planner"], r["belt_speed_m_s"]) for r in rows}, key=lambda k: (k[1], k[0]))
-    for planner, speed in keys:
-        rs = [r for r in rows if r["planner"] == planner and r["belt_speed_m_s"] == speed]
+    keys = sorted({(r["planner"], r["aim"], r["belt_speed_m_s"]) for r in rows}, key=lambda k: (k[2], k[0], k[1]))
+    for planner, aim, speed in keys:
+        rs = [r for r in rows if r["planner"] == planner and r["aim"] == aim and r["belt_speed_m_s"] == speed]
         ok = [r for r in rs if r["success"]]
         med = lambda key, src: float(np.median([r[key] for r in src])) if src else float("nan")
-        print(f"{planner:18s} {speed:5.2f} {len(ok):3d}/{len(rs):<3d} {med('time_to_catch_s', ok):13.2f} "
+        print(f"{planner:18s} {aim:>9s} {speed:5.2f} {len(ok):3d}/{len(rs):<3d} {med('time_to_catch_s', ok):13.2f} "
               f"{1000 * med('compute_median_s', rs):14.0f} {1000 * med('compute_p95_s', rs):14.0f} "
               f"{med('joint_path_length_rad', ok):15.2f}")
 
@@ -201,22 +265,27 @@ def main(argv=None):
     ap.add_argument("--first-seed", type=int, default=0)
     ap.add_argument("--speeds", default="0.1,0.2,0.4", help="belt speeds (m/s), comma list")
     ap.add_argument("--planners", default=",".join(PLANNERS))
+    ap.add_argument("--aims", default="now", help=f"comma list of {AIMS}: aim at the tray now or where it will be")
+    ap.add_argument("--prediction-model", default=None,
+                    help=f"model for --aims predicted (prediction.MODELS; default {cfg.PREDICTION_MODEL})")
     ap.add_argument("--free-compute", action="store_true",
                     help="do not charge computing time to the simulated clock")
     ap.add_argument("--out", default="", help="CSV path (default results/moving_goal_<time>.csv)")
     args = ap.parse_args(argv)
     planners = [p.strip() for p in args.planners.split(",") if p.strip()]
     speeds = [float(s) for s in args.speeds.split(",")]
+    aims = [a.strip() for a in args.aims.split(",") if a.strip()]
     print(f"compute time {'NOT ' if args.free_compute else ''}charged to the clock; "
           f"belt {cfg.MOVING_GOAL_BELT} m, period {cfg.MOVING_GOAL_PERIOD} s, tolerance "
           f"{cfg.MOVING_GOAL_TOLERANCE} m, timeout {cfg.MOVING_GOAL_TIMEOUT} s, joint speed {cfg.JOINT_SPEED} rad/s")
     rows = []
     for speed in speeds:
         for seed in range(args.first_seed, args.first_seed + args.runs):
-            for planner in planners:
-                r = Episode(planner, seed, speed, charge_compute=not args.free_compute).run()
+            for planner, aim in [(p, a) for p in planners for a in aims]:
+                r = Episode(planner, seed, speed, charge_compute=not args.free_compute,
+                            aim=aim, prediction_model=args.prediction_model).run()
                 rows.append(r)
-                print(f"speed {speed:.2f}  seed {seed:3d}  {planner:18s} "
+                print(f"speed {speed:.2f}  seed {seed:3d}  {planner:18s} {aim:9s} "
                       f"{'caught' if r['success'] else 'FAIL  '} {r['time_to_catch_s']:6.2f} s  "
                       f"updates {r['updates']:3d}  compute med {1000 * r['compute_median_s']:6.0f} ms")
     summarise(rows)
