@@ -92,7 +92,7 @@ class Episode:
     """One run: one planner, one seed, one belt speed, one way of aiming."""
 
     def __init__(self, backend, seed, speed, x_range=None, timeout=None, charge_compute=True,
-                 aim="now", prediction_model=None):
+                 aim="now", prediction_model=None, record=False):
         if aim not in AIMS:
             raise ValueError(f"unknown aim {aim!r}; use one of {AIMS}")
         self.aim = aim
@@ -126,6 +126,8 @@ class Episode:
         self.sensor = P.Sensor(rng=np.random.default_rng(self.seed + 7919))
         self.tray = _Tray(self)
         self.lead_s = []                                   # how far ahead each update aimed (s)
+        self.aim_x = None                                  # tray x the last update aimed at
+        self.frames = [] if record else None               # per-step history for catch_demo.py
 
     def tcp_for(self, x):
         """Where the tool must be for the held box to sit above the tray when its centre is at x."""
@@ -140,6 +142,7 @@ class Episode:
         position. 'predicted': where the sensor-based prediction says the tray will be
         when the arm gets there (see the module docstring)."""
         if self.aim == "now":
+            self.aim_x = belt_x(t, self.speed, self.x_range, self.phase)
             tcp = self.target_tcp(t)
             return tcp, self.robot.ik_solutions(tcp, self.angle, self.rng, q_seed=self.q), 0.0
         times, xs = self.sensor.observe(self.tray, t)      # past, noisy readings only
@@ -152,6 +155,7 @@ class Episode:
                 pr = P.predict(times, xs, t, lead, lead, self.prediction_model)
                 x = float(np.clip(pr.mean[-1], lo, hi))
             tcp = self.tcp_for(x)
+            self.aim_x = x
             sols = self.robot.ik_solutions(tcp, self.angle, self.rng, q_seed=self.q)
             if not sols:
                 break
@@ -228,6 +232,9 @@ class Episode:
                     seg += 1
             t += dt
             timer += dt
+            if self.frames is not None:
+                self.frames.append({"t": t, "q": self.q.copy(), "aim_x": self.aim_x,
+                                    "true_x": belt_x(t, self.speed, self.x_range, self.phase)})
         caught = message == "caught"
         stats = getattr(self.planner, "stats", {})
         pct = lambda xs, p: float(np.percentile(xs, p)) if xs else float("nan")
