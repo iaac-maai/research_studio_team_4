@@ -349,6 +349,8 @@ What this says (10 runs, one layout, one walking region: an indication, not a co
 
 Plain-language overview of all the prediction work, including the `rolling` object, the `slowing` model and catching a moving tray: [docs/prediction.md](docs/prediction.md).
 
+Simple guide to the trained AI prediction model (top view of a walking worker), for non-coders: [docs/ai_prediction.md](docs/ai_prediction.md).
+
 A real robot only knows what its sensor has seen, so prediction uses **only past, noisy observations**: a simulated sensor at 10 Hz with 3 cm noise (assumptions, `PREDICTION_*` in config.py). A test checks it never asks for the future. Four models give a mean position and an uncertainty for each future instant:
 
 | model | assumption |
