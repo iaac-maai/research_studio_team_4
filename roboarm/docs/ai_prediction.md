@@ -3,6 +3,8 @@
 This is a short guide for anyone on the team, no coding knowledge needed.
 Everything here is a **simulation**: no real sensor, camera or worker was used.
 
+![The AI predicting 48 simulated walks it never practised on](topview_slide_8x6.gif)
+
 ## The idea in one sentence
 
 The robot "watches" where a person was during the last second and guesses
