@@ -77,8 +77,9 @@ def main(argv=None):
     ap.add_argument("--step", type=float, default=0.5, help="seconds between predictions")
     ap.add_argument("--max-accel", type=float, default=None,
                     help=f"override PREDICTION_MAX_ACCEL (m/s^2; default {cfg.PREDICTION_MAX_ACCEL})")
-    ap.add_argument("--pattern", choices=["random", "walk"], default="random",
-                    help="person motion: irregular random walk or regular back-and-forth patrol")
+    ap.add_argument("--pattern", choices=["random", "walk", "rolling"], default="random",
+                    help="person motion: irregular random walk, regular back-and-forth patrol, "
+                         "or rolling (pushed, then slowing down like a ball)")
     ap.add_argument("--out", default="")
     args = ap.parse_args(argv)
 

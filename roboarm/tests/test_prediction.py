@@ -75,11 +75,46 @@ def test_snapshot_stays_put():
     assert np.all(pr.mean == xs[-1])
 
 
-@pytest.mark.parametrize("model", ["constant_velocity", "kalman"])
+@pytest.mark.parametrize("model", ["constant_velocity", "slowing", "kalman"])
 def test_uncertainty_grows_with_horizon(model):
     times, xs = P.Sensor(rng=np.random.default_rng(3)).observe(walker(), 5.0)
     pr = P.predict(times, xs, 5.0, 2.0, 0.25, model)
     assert np.all(np.diff(pr.sigma) > 0)
+
+
+def braking_ball(x0=0.5, v0=1.2, a=0.5, dt=0.01):
+    """Pushed at v0 m/s, slowing down at a m/s^2 until it stops at x0 + v0^2 / (2a), then resting."""
+    stop = v0 / a
+    ts = np.arange(0.0, stop + 1e-9, dt)
+    xs = x0 + v0 * ts - 0.5 * a * ts ** 2
+    return Human("B", Trajectory(np.append(ts, 100.0), np.append(xs, xs[-1]))), x0 + v0 ** 2 / (2 * a)
+
+
+def test_slowing_finds_where_a_braking_ball_stops():
+    ball, stop_x = braking_ball()                            # stops at 1.94 m after 2.4 s
+    times, xs = P.Sensor(noise=0.0).observe(ball, 1.0)
+    pr = P.predict(times, xs, 1.0, 2.0, 0.25, "slowing")
+    truth = np.array([ball.position(t)[0] for t in pr.times])
+    np.testing.assert_allclose(pr.mean, truth, atol=0.01)
+    assert pr.mean[-1] == pytest.approx(stop_x, abs=0.01)    # it stops; it does not roll back
+    assert np.all(np.diff(pr.mean) >= -1e-9)
+
+
+def test_slowing_beats_constant_velocity_on_a_braking_ball():
+    ball, _ = braking_ball()
+    times, xs = P.Sensor(rng=np.random.default_rng(6)).observe(ball, 1.5)
+    err = {}
+    for model in ("slowing", "constant_velocity"):
+        pr = P.predict(times, xs, 1.5, 1.0, 1.0, model)
+        err[model] = abs(pr.mean[-1] - ball.position(2.5)[0])
+    assert err["slowing"] < err["constant_velocity"]
+
+
+def test_slowing_follows_a_steady_walker():
+    h = walker(speed=0.8)
+    times, xs = P.Sensor(noise=0.0).observe(h, 4.0)
+    pr = P.predict(times, xs, 4.0, 1.0, 0.25, "slowing")
+    np.testing.assert_allclose(pr.mean, [h.position(t)[0] for t in pr.times], atol=1e-6)
 
 
 def test_bad_arguments():

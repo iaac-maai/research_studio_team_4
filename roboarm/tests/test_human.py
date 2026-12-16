@@ -6,7 +6,7 @@ import config as cfg
 from collision import CollisionChecker
 from environment import Environment
 from geometry import polygon_area
-from human import Human, Trajectory, back_and_forth, default_human, random_walk
+from human import Human, Trajectory, back_and_forth, default_human, random_walk, rolling
 from robot import PlanarArm
 from simulation import Simulation
 
@@ -86,6 +86,38 @@ def test_default_human_patterns():
     assert default_human("random").trajectory.xs.max() <= cfg.HUMAN_REGION[1]
     with pytest.raises(ValueError):
         default_human("teleport")
+
+
+def test_rolling_slows_down_and_stays_in_region():
+    """Each push starts fast and loses speed steadily until it stops (like a ball)."""
+    lo, hi = cfg.HUMAN_REGION
+    tr = rolling(np.random.default_rng(3), lo, hi)
+    assert tr.xs.min() >= lo - 1e-9 and tr.xs.max() <= hi + 1e-9
+    assert tr.xs[-1] == pytest.approx(tr.xs[0])             # closed loop
+    speeds = np.abs(np.diff(tr.xs) / np.diff(tr.times))
+    assert speeds.max() <= cfg.PREDICTION_MAX_SPEED          # the "reachable" model stays valid
+    # within each roll (between rests) the speed never increases
+    rolls, current = [], []
+    for v in speeds:
+        if v < 1e-9:
+            if current:
+                rolls.append(current)
+            current = []
+        else:
+            current.append(v)
+    if current:
+        rolls.append(current)
+    assert len(rolls) >= 2
+    for r in rolls:
+        assert all(b <= a + 1e-9 for a, b in zip(r, r[1:]))
+        assert r[0] > 2 * r[-1]                              # clearly slower at the end than at the push
+
+
+def test_rolling_is_repeatable_with_a_seed():
+    lo, hi = cfg.HUMAN_REGION
+    a, b = rolling(np.random.default_rng(5), lo, hi), rolling(np.random.default_rng(5), lo, hi)
+    assert np.array_equal(a.times, b.times) and np.array_equal(a.xs, b.xs)
+    assert default_human("rolling", seed=5).trajectory.xs.max() <= hi + 1e-9
 
 
 # ------------------------------------------------------------ integration

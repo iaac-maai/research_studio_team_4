@@ -120,6 +120,49 @@ def random_walk(rng, x_min, x_max, n_legs=cfg.HUMAN_RANDOM_LEGS,
     return Trajectory(times, xs)
 
 
+def rolling(rng, x_min, x_max, n_rolls=cfg.HUMAN_RANDOM_LEGS, decel_range=cfg.ROLL_DECEL_RANGE,
+            pause_range=cfg.HUMAN_PAUSE_RANGE, min_leg=0.3, sample_dt=0.05, start=None):
+    """Like a ball that is pushed and then slows down: each roll starts fast and
+    loses speed at a constant deceleration `a` (random in decel_range) until it
+    stops at a random spot; then a random pause and the next push.
+
+    Each roll is chosen by where it stops (distance d) and how fast it slows (a),
+    so the push speed is v0 = sqrt(2 a d) and it lasts v0 / a seconds. The smooth
+    curve x(t) = x0 + direction * (v0 t - a t^2 / 2) is stored as short straight
+    pieces every `sample_dt` s. The last roll returns to the start (closed loop).
+    """
+    if x_max - x_min < 2 * min_leg:
+        raise ValueError("rolling region is too small")
+    if decel_range[0] <= 0 or decel_range[1] < decel_range[0]:
+        raise ValueError("decel_range must be positive (low, high)")
+    x = float(rng.uniform(x_min, x_max)) if start is None else float(start)
+    times, xs = [0.0], [x]
+
+    def roll(target):
+        d = abs(target - xs[-1])
+        if d > 1e-9:
+            a = float(rng.uniform(*decel_range))
+            v0 = float(np.sqrt(2 * a * d))
+            duration = v0 / a
+            x0, direction, t0 = xs[-1], np.sign(target - xs[-1]), times[-1]
+            n = max(2, int(np.ceil(duration / sample_dt)))
+            for tau in np.linspace(0.0, duration, n + 1)[1:]:
+                times.append(t0 + float(tau))
+                xs.append(x0 + direction * (v0 * tau - 0.5 * a * tau ** 2))
+            xs[-1] = target                         # exact stop point (no rounding drift)
+        times.append(times[-1] + float(rng.uniform(*pause_range)))   # rest before the next push
+        xs.append(target)
+
+    for _ in range(n_rolls):
+        for _ in range(20):                         # avoid tiny, invisible rolls
+            target = float(rng.uniform(x_min, x_max))
+            if abs(target - xs[-1]) >= min_leg:
+                break
+        roll(target)
+    roll(xs[0])
+    return Trajectory(times, xs)
+
+
 # --------------------------------------------------------------------------- #
 # the person
 # --------------------------------------------------------------------------- #
@@ -256,7 +299,8 @@ class Human:
 
 
 def default_human(pattern=None, seed=None, region=None, behaviour=None):
-    """The person used by the simulator: `pattern` is "walk" or "random",
+    """The person used by the simulator: `pattern` is "walk", "random" or "rolling"
+    (pushed, then slowing down like a ball; see rolling()),
     `behaviour` is "oblivious" or "yields" (see Human.yields).
     Unset arguments are read from config.py when called (so they can be changed at run time)."""
     behaviour = behaviour or cfg.HUMAN_BEHAVIOUR
@@ -270,8 +314,10 @@ def default_human(pattern=None, seed=None, region=None, behaviour=None):
     elif pattern == "random":
         traj = random_walk(np.random.default_rng(seed), x_min, x_max, speed_range=cfg.HUMAN_SPEED_RANGE,
                            min_leg=min(0.3, (x_max - x_min) / 3))
+    elif pattern == "rolling":
+        traj = rolling(np.random.default_rng(seed), x_min, x_max, min_leg=min(0.3, (x_max - x_min) / 3))
     else:
-        raise ValueError(f"unknown human pattern {pattern!r} (use 'walk' or 'random')")
+        raise ValueError(f"unknown human pattern {pattern!r} (use 'walk', 'random' or 'rolling')")
     return Human("Person", traj, height=cfg.HUMAN_HEIGHT, radius=cfg.HUMAN_RADIUS,
                  floor_y=getattr(cfg, "HUMAN_FLOOR_Y", 0.0), yields=behaviour == "yields")
 

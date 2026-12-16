@@ -74,6 +74,13 @@ Every adjustable number (sizes, joint limits, obstacle layout, planner settings,
 | [human_aware.py](human_aware.py) | How the arm **reacts** to the person while executing a plan: ignore, stop when close, or replan around them. |
 | [human_benchmark.py](human_benchmark.py) | Compares those reactions over many seeds (success, time, minimum distance, contacts, stops, replans). |
 | [human_demo.py](human_demo.py) | Records the moving person and the arm as an animated GIF (or PNG frames) without a window. |
+| [prediction.py](prediction.py) | **Predicting movement with formulas.** A simulated sensor (10 readings/s, 3 cm noise, past only) and models that guess where something will be next, each with a safety zone: snapshot, constant velocity, slowing, Kalman filter, reachable set. Plain-language guide: [docs/prediction.md](docs/prediction.md). |
+| [prediction_eval.py](prediction_eval.py) | Scores each prediction model against the true future (error, coverage of the safety zone, zone width) over many seeds. Writes a CSV to `results/`. |
+| [moving_goal.py](moving_goal.py) | A **moving target**: the drop point slides like a tray on a conveyor while the arm carries the box to it. Compares planners, and (`--aims now,predicted`) aiming at where the tray is now vs. where it is predicted to be. |
+| [catch_demo.py](catch_demo.py) | GIF of the moving-target task, "aim now" and "aim predicted" side by side; `--export-json` saves the data to draw elsewhere. |
+| [learned_prediction.py](learned_prediction.py) | **A small trained AI** (ridge regression, NumPy only) that learns from examples to predict left/right motion 0.5–2 s ahead, and compares itself with the formulas on unseen seeds. Saves the learned weights as JSON. |
+| [learned_demo.py](learned_demo.py) | Loads that trained model, prints its predictions next to what really happened, and draws a GIF. |
+| [topview_prediction.py](topview_prediction.py) | **The AI demo seen from above**: a construction worker walks (straight or turning) and the trained model predicts their next 2 s. Trains, tests on 200 unseen walks, and draws single GIFs and 16:9 slide grids. Separate from the arm simulation. Guide for non-coders: [docs/ai_prediction.md](docs/ai_prediction.md). |
 | [geometry.py](geometry.py) | Basic 2D maths: distance between segments, point-in-polygon test, rectangles. Vectorised with NumPy so thousands of checks run at once. |
 | [collision.py](collision.py) | `CollisionChecker`. Is a pose collision-free? Is a whole motion between two poses collision-free? How far is the robot from the nearest obstacle? |
 | [planner.py](planner.py) | **RRT-Connect** and path **shortcutting**. Knows nothing about robots: it only asks the collision checker "is this pose valid?" and "is this motion valid?". |
@@ -346,6 +353,10 @@ What this says (10 runs, one layout, one walking region: an indication, not a co
 - Same limits as above: 10 runs, one layout, one walking region, a person who does not avoid the robot.
 
 #### Predicting the person (`prediction.py`)
+
+Plain-language overview of all the prediction work, including the `rolling` object, the `slowing` model and catching a moving tray: [docs/prediction.md](docs/prediction.md).
+
+Simple guide to the trained AI prediction model (top view of a walking worker), for non-coders: [docs/ai_prediction.md](docs/ai_prediction.md).
 
 A real robot only knows what its sensor has seen, so prediction uses **only past, noisy observations**: a simulated sensor at 10 Hz with 3 cm noise (assumptions, `PREDICTION_*` in config.py). A test checks it never asks for the future. Four models give a mean position and an uncertainty for each future instant:
 
