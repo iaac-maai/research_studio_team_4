@@ -27,8 +27,9 @@ The 10 Hz and 3 cm values are **assumptions**, not measured from a real sensor.
 
 ## The prediction models
 
-A "model" here is a **formula**, not a trained neural network. Nothing has been
-trained on data yet.
+The models in this section are **formulas**: rules we wrote ourselves, not
+trained on data. A separate model that **learns from examples** (a small AI)
+is explained in [ai_prediction.md](ai_prediction.md).
 
 | Model | In plain words | Added by |
 |---|---|---|
@@ -162,9 +163,11 @@ repository either.
 
 ## What is not done
 
-- **Nothing is trained.** A learned predictor (for example, a small regression
-  from the last few readings to the future position) would be new work, and
-  should be compared against these formulas.
+- **The trained (AI) model is not used by the arm yet.** A learned predictor
+  now exists (ridge regression, see [ai_prediction.md](ai_prediction.md)) and
+  was compared against these formulas, but neither the catching task nor the
+  person-avoidance uses it. It also does not know the task a person is doing
+  (e.g. drywall), which is future work.
 - The catching task only uses the default scene, not the six team layouts.
 - The prediction does not know the tray turns back at the end of the belt.
 - Motion is one-dimensional (left and right only).
@@ -186,5 +189,7 @@ pass.
 | Moving people and the `rolling` object | [human.py](../human.py) |
 | Catching task, `--aims now,predicted` | [moving_goal.py](../moving_goal.py) |
 | GIFs and data export | [catch_demo.py](../catch_demo.py) |
+| Trained (AI) model: left/right, and its demo GIF | [learned_prediction.py](../learned_prediction.py), [learned_demo.py](../learned_demo.py) |
+| Trained (AI) model: top view of a walking worker, slide GIFs | [topview_prediction.py](../topview_prediction.py) |
 | Settings (`PREDICTION_*`, `ROLL_DECEL_RANGE`, `MOVING_GOAL_*`) | [config.py](../config.py) |
-| Tests | `tests/test_prediction.py`, `tests/test_human.py`, `tests/test_moving_goal.py` |
+| Tests | `tests/test_prediction.py`, `tests/test_human.py`, `tests/test_moving_goal.py`, `tests/test_learned_prediction.py`, `tests/test_topview_prediction.py` |

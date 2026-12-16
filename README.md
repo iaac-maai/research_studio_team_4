@@ -13,6 +13,19 @@ simulation with static obstacles, joint limits, collision checking,
 pick-and-place sequences, RRT-Connect planning and path shortcutting.
 An optional OMPL adapter provides alternative classical planners.
 
+The simulation also includes moving things near the fixed arm: a simulated
+person, a rolling object and a tray on a conveyor. The robot "watches" them
+through a simulated sensor and **predicts where they will be next**, like a
+tennis player reading the ball. It uses this to keep a safe distance or to
+reach a moving target. There are two kinds of prediction:
+- **formulas** we wrote (e.g. "keeps the same speed", a Kalman filter):
+  [roboarm/docs/prediction.md](roboarm/docs/prediction.md);
+- a small **trained AI** that learned from thousands of simulated walks
+  (ridge regression, no extra libraries):
+  [roboarm/docs/ai_prediction.md](roboarm/docs/ai_prediction.md).
+
+Everything is simulated; no real sensor or worker was used.
+
 A Gymnasium environment and reinforcement-learning comparison are planned;
 they are not yet implemented in this project.
 

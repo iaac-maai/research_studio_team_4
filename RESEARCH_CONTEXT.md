@@ -109,12 +109,34 @@ In `main` (2026-12-01):
   interface; `environments/`: six layout CSVs, shared reader and
   validator; `rl/PROTOCOL.md`: RL protocol draft.
 
+Added to `main` since (checked 2026-12-16):
+- Motion prediction from past, noisy sensor readings (`prediction.py`:
+  snapshot, constant velocity, Kalman filter, reachable set), scored by
+  `prediction_eval.py`, and usable by the arm as a safety margin
+  (`HUMAN_MARGIN_MODE = "predicted"`). A moving target on a conveyor
+  (`moving_goal.py`). Results in `roboarm/README.md`.
+
+On branch `feature/prediction-model` (2026-12-16, not yet merged into `main`):
+- A "rolling" object (pushed, then slowing down) and a `slowing` formula model.
+- Catching the moving tray by aiming where it is predicted to be
+  (`moving_goal.py --aims now,predicted`). Over 80 runs, no measurable
+  difference from aiming where it is now (sign test p = 0.36 and 1.00).
+- A small **trained** model (ridge regression, NumPy only):
+  `learned_prediction.py` (left/right motion) and `topview_prediction.py`
+  (a worker walking straight or turning, seen from above, trained on 2,000
+  simulated walks, tested on 200 unseen ones). At 2 s ahead it beats
+  "keep walking straight" when the worker turns (about 0.80–0.90 m vs
+  1.06–1.15 m mean error) and loses when they walk straight (0.68 vs 0.47 m).
+  It is not yet used by the arm. Plain-language guides:
+  `roboarm/docs/prediction.md` and `roboarm/docs/ai_prediction.md`.
+
 A separate point-navigation implementation has not been established.
 The arm implementation already exists, despite the conceptual stages above.
 
 Not implemented:
-- Motion prediction (the planner sees the person's current position and
-  velocity only).
+- Using the trained prediction model in the arm's planning, and
+  task-aware prediction (e.g. knowing what a worker does during drywall
+  installation): future work.
 - A Gymnasium environment, RL training or an RL-versus-classical evaluation.
 - The person in the MuJoCo physics version.
 - Any run in URSim or on the UR10e.
